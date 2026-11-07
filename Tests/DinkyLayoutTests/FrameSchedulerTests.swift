@@ -12,6 +12,12 @@ private final class FakeWindows: @unchecked Sendable {
     private(set) var prepared: [Int32] = []
     /// Writes to windows in here block until the semaphore is signalled.
     var holds: [WindowID: DispatchSemaphore] = [:]
+    /// Processes that have quit.
+    var dead: Set<Int32> {
+        get { lock.withLock { _dead } }
+        set { lock.withLock { _dead = newValue } }
+    }
+    private var _dead: Set<Int32> = []
 
     init(_ frames: [WindowID: CGRect] = [:], minWidths: [WindowID: CGFloat] = [:]) {
         self.frames = frames
@@ -24,6 +30,7 @@ private final class FakeWindows: @unchecked Sendable {
         FrameScheduler(
             settle: 0,
             prepare: { pid in self.lock.withLock { self.prepared.append(pid) } },
+            alive: { pid in !self.dead.contains(pid) },
             read: { job in self.lock.withLock { self.frames[job.id] } },
             write: { job in
                 self.holds[job.id]?.wait()
@@ -39,6 +46,11 @@ private final class FakeWindows: @unchecked Sendable {
 
 private func job(_ pid: Int32, _ id: WindowID, _ x: CGFloat) -> FrameJob {
     FrameJob(pid: pid, id: id, frame: CGRect(x: x, y: 0, width: 100, height: 100))
+}
+
+/// A job of another width: a minimum needs two different sizes asked.
+private func job(_ pid: Int32, _ id: WindowID, _ x: CGFloat, width: CGFloat) -> FrameJob {
+    FrameJob(pid: pid, id: id, frame: CGRect(x: x, y: 0, width: width, height: 100))
 }
 
 private func submitAndWait(_ scheduler: FrameScheduler, _ jobs: [FrameJob],
@@ -75,6 +87,57 @@ struct FrameSchedulerTests {
         _ = submitAndWait(scheduler, [job(1, 10, 0), job(1, 11, 100)])
         _ = submitAndWait(scheduler, [job(1, 10, 200), job(2, 20, 0)])
         #expect(fake.prepared.sorted() == [1, 2])
+    }
+
+    @Test func `A process that quit is prepared again when its pid comes back`() {
+        let fake = FakeWindows()
+        let scheduler = fake.scheduler()
+        _ = submitAndWait(scheduler, [job(1, 10, 0)])
+        scheduler.forget(pid: 1)
+        _ = submitAndWait(scheduler, [job(1, 11, 0)])
+        #expect(fake.prepared == [1, 1], "pids are reused, and the new process has not had its timeout or Enhanced UI set")
+    }
+
+    @Test func `A process forgotten while frames were queued for it is prepared again when its pid comes back`() {
+        let fake = FakeWindows()
+        let hold = DispatchSemaphore(value: 0)
+        fake.holds[10] = hold
+        let scheduler = fake.scheduler()
+        scheduler.submit([job(1, 10, 0)])
+        Thread.sleep(forTimeInterval: 0.05)  // the queue is now stuck in window 10's write
+        scheduler.forget(pid: 1)
+        let done = DispatchSemaphore(value: 0)
+        scheduler.submit([job(1, 11, 0)]) { _ in done.signal() }  // a late pass for the quit process
+        hold.signal()
+        #expect(done.wait(timeout: .now() + 2) == .success)
+        _ = submitAndWait(scheduler, [job(1, 12, 0)])
+        #expect(fake.prepared == [1, 1, 1], "the queue was forgotten once the late frames were written")
+    }
+
+    @Test func `A process that quit is prepared again after a late pass recreated its queue`() {
+        let fake = FakeWindows()
+        let scheduler = fake.scheduler()
+        _ = submitAndWait(scheduler, [job(1, 10, 0)])
+        fake.dead = [1]
+        scheduler.forget(pid: 1)
+        _ = submitAndWait(scheduler, [job(1, 10, 0)])  // its windows are not destroyed yet
+        fake.dead = []
+        _ = submitAndWait(scheduler, [job(1, 11, 0)])
+        #expect(fake.prepared == [1, 1, 1], "pids are reused, and the new process has not had its timeout or Enhanced UI set")
+    }
+
+    @Test func `Forgetting a busy process still writes what it had queued`() {
+        let fake = FakeWindows()
+        let hold = DispatchSemaphore(value: 0)
+        fake.holds[10] = hold
+        let scheduler = fake.scheduler()
+        let done = DispatchSemaphore(value: 0)
+        var results: [FrameResult] = []
+        scheduler.submit([job(1, 10, 0)]) { results = $0; done.signal() }
+        scheduler.forget(pid: 1)
+        hold.signal()
+        #expect(done.wait(timeout: .now() + 2) == .success)
+        #expect(results.map(\.matched) == [true])
     }
 
     @Test func `Newest frame wins while queue is busy`() {
@@ -142,13 +205,32 @@ struct FrameSchedulerTests {
         #expect(results.map(\.retried) == [false])
     }
 
+    @Test func `Progress reports each process before a busy one finishes`() {
+        let fake = FakeWindows()
+        let hold = DispatchSemaphore(value: 0)
+        fake.holds[10] = hold
+        let lock = NSLock()
+        var reported: [FrameResult] = []
+        let progressed = DispatchSemaphore(value: 0), done = DispatchSemaphore(value: 0)
+        fake.scheduler().submit([job(1, 10, 0), job(2, 20, 0)],
+                                progress: { results in lock.withLock { reported += results }; progressed.signal() },
+                                completion: { _ in done.signal() })
+        #expect(progressed.wait(timeout: .now() + 2) == .success)
+        #expect(lock.withLock { reported.map(\.job.id) } == [20])
+        #expect(lock.withLock { reported.map(\.matched) } == [true])
+        #expect(done.wait(timeout: .now() + 0.1) == .timedOut)
+        hold.signal()
+        #expect(done.wait(timeout: .now() + 2) == .success)
+        #expect(lock.withLock { reported.map(\.job.id).sorted() } == [10, 20])
+    }
+
     @Test func `Completion waits for every process`() {
         let fake = FakeWindows()
         let results = submitAndWait(fake.scheduler(), [job(1, 10, 0), job(2, 20, 0), job(3, 30, 0)])
         #expect(results.map(\.job.id) == [10, 20, 30])
     }
 
-    @Test func `Refused size is retried once and recorded as minimum on the second pass`() {
+    @Test func `Refused size is retried once and recorded as minimum when another size is refused the same`() {
         let fake = FakeWindows(minWidths: [10: 574])
         let scheduler = fake.scheduler()
         let results = submitAndWait(scheduler, [job(1, 10, 0), job(1, 11, 100)])
@@ -158,7 +240,31 @@ struct FrameSchedulerTests {
         #expect(fake.writes(to: 10).count == 2)
         #expect(scheduler.minimumSizes == [:], "one refusal could be an app still catching up")
         _ = submitAndWait(scheduler, [job(1, 10, 0)])
+        #expect(scheduler.minimumSizes == [:], "the same size asked again proves nothing a grid snap would not")
+        _ = submitAndWait(scheduler, [job(1, 10, 0, width: 200)])
         #expect(scheduler.minimumSizes == [10: CGSize(width: 574, height: 0)])
+    }
+
+    @Test func `A window that snaps to a grid shows no minimum, one with a real minimum does`() {
+        // Like Terminal: rows and columns of 7x16, so it lands on the next whole cell above what it was asked.
+        var grid = CGRect.zero
+        let snapping = FrameScheduler(settle: 0, read: { _ in grid }, write: { job in
+            grid = CGRect(origin: job.frame.origin, size: CGSize(width: (job.frame.width / 7).rounded(.up) * 7,
+                                                                 height: (job.frame.height / 16).rounded(.up) * 16))
+        })
+        // Always 500x400 for anything smaller.
+        var fixed = CGRect.zero
+        let refusing = FrameScheduler(settle: 0, read: { _ in fixed }, write: { job in
+            fixed = CGRect(origin: job.frame.origin, size: job.frame.size.grown(to: CGSize(width: 500, height: 400)))
+        })
+        for size in [CGSize(width: 330, height: 1320), CGSize(width: 330, height: 1320), CGSize(width: 330, height: 657),
+                     CGSize(width: 163, height: 657), CGSize(width: 163, height: 325), CGSize(width: 100, height: 200)] {
+            let job = FrameJob(pid: 1, id: 10, frame: CGRect(origin: .zero, size: size))
+            #expect(submitAndWait(snapping, [job]).map(\.retried) == [true])
+            _ = submitAndWait(refusing, [job])
+        }
+        #expect(snapping.minimumSizes == [:])
+        #expect(refusing.minimumSizes == [10: CGSize(width: 500, height: 400)])
     }
 
     @Test func `An app that catches up shows no minimum`() {
@@ -170,7 +276,7 @@ struct FrameSchedulerTests {
         lagging = false
         _ = submitAndWait(scheduler, [job(1, 10, 0)])
         lagging = true
-        _ = submitAndWait(scheduler, [job(1, 10, 0)])
+        _ = submitAndWait(scheduler, [job(1, 10, 0, width: 200)])
         #expect(scheduler.minimumSizes == [:], "landing where it was put forgets the earlier refusal")
     }
 
@@ -181,7 +287,7 @@ struct FrameSchedulerTests {
         var minimums: [WindowID: CGSize] = [:]
         _ = submitAndWait(scheduler, [job(1, 10, 0), job(2, 20, 100), job(2, 21, 200)])
         let done = DispatchSemaphore(value: 0)
-        scheduler.submit([job(1, 10, 0), job(2, 20, 100), job(2, 21, 200)]) { _ in
+        scheduler.submit([job(1, 10, 0, width: 50), job(2, 20, 100, width: 50), job(2, 21, 200)]) { _ in
             completions += 1
             minimums = scheduler.minimumSizes
             done.signal()
@@ -196,7 +302,7 @@ struct FrameSchedulerTests {
         let fake = FakeWindows(minWidths: [10: 574])
         let scheduler = fake.scheduler()
         _ = submitAndWait(scheduler, [job(1, 10, 0)])
-        _ = submitAndWait(scheduler, [job(1, 10, 0)])
+        _ = submitAndWait(scheduler, [job(1, 10, 0, width: 200)])
         let again = submitAndWait(scheduler, [job(1, 10, 0)])
         #expect(fake.writes(to: 10).count == 4)
         #expect(again.map(\.written) == [false])
@@ -206,7 +312,7 @@ struct FrameSchedulerTests {
         let fake = FakeWindows(minWidths: [10: 574])
         let scheduler = fake.scheduler()
         _ = submitAndWait(scheduler, [job(1, 10, 0)])
-        _ = submitAndWait(scheduler, [job(1, 10, 0)])
+        _ = submitAndWait(scheduler, [job(1, 10, 0, width: 200)])
         let moved = submitAndWait(scheduler, [job(1, 10, 50)])
         #expect(fake.writes(to: 10).count == 5)
         #expect(moved.map(\.retried) == [false])
@@ -217,8 +323,8 @@ struct FrameSchedulerTests {
         let scheduler = FrameScheduler(settle: 0, read: { _ in frame }, write: { job in
             frame = CGRect(origin: job.frame.origin, size: job.frame.size.grown(to: CGSize(width: 574, height: 300)))
         })
-        for _ in 0..<2 { _ = submitAndWait(scheduler, [FrameJob(pid: 1, id: 10, frame: CGRect(x: 0, y: 0, width: 100, height: 400))]) }
-        for _ in 0..<2 { _ = submitAndWait(scheduler, [FrameJob(pid: 1, id: 10, frame: CGRect(x: 0, y: 0, width: 600, height: 100))]) }
+        for width in [100.0, 150] { _ = submitAndWait(scheduler, [FrameJob(pid: 1, id: 10, frame: CGRect(x: 0, y: 0, width: width, height: 400))]) }
+        for height in [100.0, 150] { _ = submitAndWait(scheduler, [FrameJob(pid: 1, id: 10, frame: CGRect(x: 0, y: 0, width: 600, height: height))]) }
         #expect(scheduler.minimumSizes == [10: CGSize(width: 574, height: 300)])
     }
 
@@ -226,23 +332,23 @@ struct FrameSchedulerTests {
         let fake = FakeWindows(minWidths: [10: 574])
         let scheduler = fake.scheduler()
         _ = submitAndWait(scheduler, [job(1, 10, 0)])
-        _ = submitAndWait(scheduler, [job(1, 10, 0)])
+        _ = submitAndWait(scheduler, [job(1, 10, 0, width: 200)])
         let again = submitAndWait(scheduler, [job(1, 10, 0)])
         #expect(again.map(\.written) == [false])
         #expect(again.map(\.matched) == [true], "as close as it will come is where it was asked to go")
     }
 
-    @Test func `Forget clears a window's minimum and its unconfirmed refusal`() {
+    @Test func `Forget clears a window's minimum and its last refusal`() {
         let fake = FakeWindows(minWidths: [10: 574, 20: 115])
         let scheduler = fake.scheduler()
-        _ = submitAndWait(scheduler, [job(1, 10, 0), job(1, 20, 100)])
-        _ = submitAndWait(scheduler, [job(1, 10, 0)])
+        _ = submitAndWait(scheduler, [job(1, 10, 0), job(1, 20, 100, width: 50)])
+        _ = submitAndWait(scheduler, [job(1, 10, 0, width: 200)])
         #expect(scheduler.minimumSizes[10] != nil)
-        #expect(scheduler.unconfirmedMinimums == [20])
         scheduler.forget(10)
         scheduler.forget(20)
         #expect(scheduler.minimumSizes == [:])
-        #expect(scheduler.unconfirmedMinimums.isEmpty)
+        _ = submitAndWait(scheduler, [job(1, 20, 100, width: 60)])
+        #expect(scheduler.minimumSizes == [:], "a new window with a reused id starts with no refusal")
     }
 
     @Test func `Unreadable window is written once and reported unmatched`() {
@@ -253,6 +359,12 @@ struct FrameSchedulerTests {
         #expect(results.map(\.retried) == [false])
         #expect(writes == 1)
         #expect(scheduler.minimumSizes == [:])
+    }
+
+    @Test func `Windows that could not be read back are the unreadable ones`() {
+        let scheduler = FrameScheduler(settle: 0, read: { $0.id == 20 ? nil : $0.frame }, write: { _ in })
+        let results = submitAndWait(scheduler, [job(1, 10, 0), job(2, 20, 100)])
+        #expect(results.unreadable == [20])
     }
 
     @Test func `Empty submit completes immediately`() {
@@ -331,7 +443,7 @@ struct FrameSchedulerStepTests {
         small.frame.size.width = 300
         other.step([small])
         _ = submitAndWait(other, [job(1, 20, 0)])
-        _ = submitAndWait(other, [job(1, 20, 0)])
+        _ = submitAndWait(other, [job(1, 20, 0, width: 200)])
         #expect(other.minimumSizes[20]?.width == 250)
     }
 
@@ -344,10 +456,10 @@ struct FrameSchedulerStepTests {
         scheduler.step([step])
         #expect(submitAndWait(scheduler, [step]).map(\.written) == [false])
 
-        // Then it refuses 100 at 300: two passes make that a minimum, as for a window never stepped.
+        // Then it refuses 100 and 200 at 300: that is a minimum, as for a window never stepped.
         _ = submitAndWait(scheduler, [job(1, 10, 0)])
         #expect(scheduler.minimumSizes[10] == nil, "one refusal could be an app still catching up")
-        _ = submitAndWait(scheduler, [job(1, 10, 0)])
+        _ = submitAndWait(scheduler, [job(1, 10, 0, width: 200)])
         #expect(scheduler.minimumSizes[10]?.width == 300)
     }
 

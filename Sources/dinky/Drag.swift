@@ -3,60 +3,149 @@ import DinkyLayout
 
 // Dragging a tiled window with the mouse. On release, a drag that moved one edge of the window on an axis is a
 // resize: the tree takes the new size and the other tiles make room. Any other drag is a move: dropping it with the
-// pointer over another tile swaps the two, anywhere else puts it back. While a move is under way, placeholders
-// outline the window's tile and the one it would swap with. Only frames that change while the mouse button is
-// down count as a drag, which keeps dinky's own frame writes and apps moving themselves out of it.
+// pointer over another tile swaps the two, anywhere else puts it back. With `[drag] split-trigger`, holding the
+// pointer still over a tile for a moment first, or holding a modifier, splits that tile instead: the dragged window
+// takes the half the pointer is in. While a move is under way, placeholders outline the window's tile and where it
+// would land. Only frames that change while the mouse button is down count as a drag, which keeps dinky's own frame
+// writes and apps moving themselves out of it.
+
+/// The tile the pointer rests on during a drag. Once it has stayed put for `[drag] split-delay-ms`, the drop splits the
+/// tile, until the pointer leaves it. With a modifier as the trigger, it is armed while that key is held.
+struct DragHold {
+    /// How far the pointer may drift and still be holding still.
+    static let slack: CGFloat = 12
+
+    let target: WindowID
+    var at: CGPoint
+    var since = Date()
+    var armed = false
+}
+
 extension Coordinator {
     func noteFrameChange(of id: WindowID) {
-        if dragging == id { return showPlaceholders() }
-        // Only tiled windows have a Space.
-        guard dragging == nil, placements[id]?.space != nil, !isAnimating(id), mouseButtonDown else { return }
-        dragging = id
-        showPlaceholders()
+        guard !MissionControl.shared.active else { return }
+        if dragging == id { return followDrag() }
+        // Only tiled windows have a Space. Disabled, dinky leaves drags alone.
+        guard enabled, dragging == nil, let key = placements[id]?.space, !isAnimating(id), mouseButtonDown,
+              let tile = workspaces[key]?.layout().frames[id] else { return }
+        drag = (id, tile)
+        followDrag()
         watchDragEnd()
     }
 
     private func watchDragEnd() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
-            guard let self, let id = self.dragging else { return }
+            guard let self, let (id, start) = self.drag else { return }
             if self.mouseButtonDown {
-                self.showPlaceholders()
+                self.followDrag()
                 self.watchDragEnd()
             } else {
-                self.dragging = nil
+                self.drag = nil
                 self.placeholders.hide()
-                self.dropped(id)
+                self.dropped(id, from: start)
+                self.dragHold = nil
             }
         }
     }
 
-    private func dropped(_ id: WindowID) {
-        guard let key = placements[id]?.space, let layout = workspaces[key]?.layout(), let window = model.windows[id],
-              let expected = layout.frames[id], !window.frame.isClose(to: expected, within: 2) else { return }
-        if let edges = movedEdges(from: expected, to: window.frame) {
+    /// Lets go of the drag under way without acting on its release, as when dinky is disabled mid-drag.
+    func cancelDrag() {
+        guard drag != nil else { return }
+        drag = nil
+        dragHold = nil
+        placeholders.hide()
+    }
+
+    /// Resizes or swaps by how the window moved from `start`, its tile when the drag began. Either way, or when it
+    /// went back where it started, it then goes to its tile, which may have changed during the drag.
+    private func dropped(_ id: WindowID, from start: CGRect) {
+        guard let key = placements[id]?.space, let workspace = workspaces[key], let window = model.windows[id] else { return }
+        let layout = workspace.layout()
+        guard let expected = layout.frames[id] else { return }
+        if window.frame.isClose(to: start, within: 2) {
+            guard !window.frame.isClose(to: expected, within: 2) else { return }
+        } else if let edges = movedEdges(from: start, to: window.frame) {
             edit(key) { $0.resize(id, to: window.frame.size, moving: edges) }
-        } else if let target = dropTarget(of: id, in: layout) {
-            edit(key) { $0.swap(id, target) }
+        } else if let drop = drop(of: id, in: workspace, layout) {
+            edit(key) {
+                if let side = drop.side { $0.split(drop.target, with: id, on: side) } else { $0.swap(id, drop.target) }
+            }
         }
-        dirty.insert(key)
+        layouts.dirty.insert(key)
         flush()
     }
 
-    /// Outline the dragged window's tile and the tile it would swap with, while the drag is a move.
-    private func showPlaceholders() {
-        guard config.drag.placeholders, let id = dragging, let key = placements[id]?.space,
-              let layout = workspaces[key]?.layout(), let home = layout.frames[id], let window = model.windows[id],
-              !window.frame.isClose(to: home, within: 2), movedEdges(from: home, to: window.frame) == nil
-        else { return placeholders.hide() }
-        placeholders.show(dragged: id, home: home, target: dropTarget(of: id, in: layout).flatMap { layout.frames[$0] },
-                          cornerRadius: CGFloat(window.cornerRadius))
+    /// Notes where the pointer rests and outlines the dragged window's tile and where a drop would put it, while
+    /// the drag is a move.
+    private func followDrag() {
+        guard let (id, start) = drag, let key = placements[id]?.space, let workspace = workspaces[key],
+              let window = model.windows[id] else { return placeholders.hide() }
+        let layout = workspace.layout()
+        guard let home = layout.frames[id], !window.frame.isClose(to: start, within: 2),
+              movedEdges(from: start, to: window.frame) == nil else {
+            dragHold = nil
+            return placeholders.hide()
+        }
+        noteHold(over: dropTarget(of: id, in: layout))
+        guard config.drag.placeholders else { return placeholders.hide() }
+        let landing = drop(of: id, in: workspace, layout).flatMap { drop -> CGRect? in
+            guard let side = drop.side else { return layout.frames[drop.target] }
+            // The tree as the drop would leave it, so the outline is the tile the window gets.
+            var split = workspace
+            split.split(drop.target, with: id, on: side)
+            return split.layout().frames[id]
+        }
+        placeholders.show(dragged: id, home: home, target: landing, cornerRadius: CGFloat(window.cornerRadius))
     }
 
-    /// The tile under the pointer that a dragged window swaps with, the frontmost where tiles overlap. The
-    /// placeholders and the drop both ask this, so what is outlined is what happens.
+    /// Follows the pointer from tile to tile: resting on one for `split-delay-ms`, or holding the trigger key, arms a
+    /// split of it.
+    private func noteHold(over target: WindowID?) {
+        guard config.drag.splitTrigger != .off, let target, let pointer else { return dragHold = nil }
+        if let key = splitKey {
+            let held = CGEventSource.flagsState(.combinedSessionState).contains(key)
+            return dragHold = DragHold(target: target, at: pointer, armed: held)
+        }
+        guard var hold = dragHold, hold.target == target else { return dragHold = DragHold(target: target, at: pointer) }
+        if !hold.armed {
+            if hypot(pointer.x - hold.at.x, pointer.y - hold.at.y) > DragHold.slack {
+                hold.at = pointer
+                hold.since = Date()
+            } else if Date().timeIntervalSince(hold.since) * 1000 >= Double(config.drag.splitDelayMs) {
+                hold.armed = true
+            }
+        }
+        dragHold = hold
+    }
+
+    /// What dropping the dragged window now does: swap it with `target`, or with a `side`, split the tile it
+    /// was held over and take that half, the one the pointer is in. The placeholders and the drop both ask this,
+    /// so what is outlined is what happens.
+    private func drop(of id: WindowID, in workspace: Workspace, _ layout: Layout) -> (target: WindowID, side: Direction?)? {
+        guard let target = dropTarget(of: id, in: layout) else { return nil }
+        guard let hold = dragHold, hold.armed, hold.target == target, workspace.canSplit(target, with: id),
+              let pointer, let tile = layout.frames[target] else { return (target, nil) }
+        let x = (pointer.x - tile.midX) / tile.width, y = (pointer.y - tile.midY) / tile.height
+        return (target, abs(x) >= abs(y) ? (x < 0 ? .left : .right) : (y < 0 ? .up : .down))
+    }
+
+    /// The tile under the pointer, the frontmost where tiles overlap.
     private func dropTarget(of id: WindowID, in layout: Layout) -> WindowID? {
-        guard let pointer = CGEvent(source: nil)?.location else { return nil }
+        guard let pointer else { return nil }
         return layout.order.first { $0 != id && layout.frames[$0]!.contains(pointer) }
+    }
+
+    private var pointer: CGPoint? { CGEvent(source: nil)?.location }
+
+    /// The modifier `split-trigger` names, nil for `off` and `hold`.
+    private var splitKey: CGEventFlags? {
+        switch config.drag.splitTrigger {
+        case .alt: .maskAlternate
+        case .ctrl: .maskControl
+        case .cmd: .maskCommand
+        case .shift: .maskShift
+        case .off, .hold: nil
+        }
     }
 
     /// The edges a resize moved, going from the tile to the dropped frame: on each axis, one edge moved more than

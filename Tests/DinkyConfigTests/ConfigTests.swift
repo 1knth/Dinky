@@ -8,9 +8,10 @@ struct ConfigTests {
         #expect(config == Config.default)
         #expect(config.startAtLogin)
         #expect(config.workspaces == 5)
+        #expect(!config.followSpaceOrder)
         #expect(config.defaultLayout == .tiles)
         #expect(config.defaultTiling)
-        #expect(config.followAppActivation)
+        #expect(config.followAppActivation == FollowAppActivation())
         #expect(config.floatWindowsWithoutFullscreen)
         #expect(config.accordion.padding == 30)
         #expect(config.accordion.orientation == .auto)
@@ -51,17 +52,19 @@ struct ConfigTests {
         let config = try Config.parse("""
         start-at-login = false
         workspaces = 3
+        follow-space-order = true
         default-layout = 'accordion'
         follow-app-activation = false
         float-windows-without-fullscreen = false
         """)
         #expect(!config.startAtLogin)
         #expect(config.workspaces == 3)
+        #expect(config.followSpaceOrder)
         #expect(config.defaultLayout == .accordion)
-        #expect(!config.followAppActivation)
+        #expect(!config.followAppActivation.enabled)
         #expect(!config.floatWindowsWithoutFullscreen)
         assertError("workspaces = 0\n", path: "workspaces", line: 1, contains: "at least 1")
-        assertError("default-layout = 'stack'\n", path: "default-layout", line: 1, contains: "'tiles', 'dwindle', 'accordion', 'fixed'")
+        assertError("default-layout = 'stack'\n", path: "default-layout", line: 1, contains: "'tiles', 'dwindle', 'accordion', 'fixed', 'scrolling', 'master'")
     }
 
     @Test func `Workspace layouts`() throws {
@@ -105,6 +108,145 @@ struct ConfigTests {
         assertError("[workspace.2]\nlayout = 'fixed'\nexpand = 'diagonal'\n", path: "workspace.2.expand", line: 3, contains: "'rows', 'columns', 'accordion'")
     }
 
+    @Test func `Workspace settings per display`() throws {
+        let config = try Config.parse("""
+        [workspace.2]
+        layout = 'fixed'
+        columns = 2
+        [workspace.2.display.built-in]
+        layout = 'accordion'
+        [workspace.2.display.main]
+        rows = 2
+        [workspace.2.display.'Built-in Retina']
+        tiling = false
+        [workspace.3.display.secondary]
+        layout = 'scrolling'
+        """)
+        let ultrawide = Monitor(name: "DELL U3824DW", isMain: true, count: 2)
+        let laptop = Monitor(name: "Built-in Retina Display", isMain: false, count: 2)
+        let otherLaptop = Monitor(name: "Built-in Liquid Retina XDR Display", isMain: false, count: 2)
+        #expect(config.settings(forWorkspace: 2).layout == .fixed, "without a display, the workspace's own")
+        let main = config.settings(forWorkspace: 2, on: ultrawide)
+        #expect((main.layout, main.columns, main.rows) == (.fixed, 2, 2), "omitted keys come from the workspace")
+        #expect(config.settings(forWorkspace: 2, on: otherLaptop).layout == .accordion)
+        #expect(!config.settings(forWorkspace: 2, on: laptop).tiling, "the longest name wins")
+        #expect(config.settings(forWorkspace: 2, on: laptop).layout == .fixed, "and inherits from the workspace, not other displays")
+        #expect(config.settings(forWorkspace: 3, on: laptop).layout == .scrolling)
+        #expect(config.settings(forWorkspace: 3, on: ultrawide).layout == .tiles)
+        #expect(config.settings(forWorkspace: 1, on: laptop) == config.settings(forWorkspace: 1))
+        let ties = try Config.parse("[workspace.1.display.main]\nlayout = 'accordion'\n[workspace.1.display.secondary]\nlayout = 'fixed'\n")
+        #expect(ties.settings(forWorkspace: 1, on: Monitor(name: "x", isMain: true, count: 1)).layout == .accordion)
+        assertError("[workspace.2.display.main]\ncolumns = 2\n", path: "workspace.2.display.main.columns", line: 2, contains: "only valid")
+        assertError("[workspace.2.display.main]\ngaps.inner = 2\n", path: "workspace.2.display.main.gaps", line: 2, contains: "unknown key")
+        assertError("[workspace.2.display.main.display.dell]\nlayout = 'fixed'\n", path: "workspace.2.display.main.display",
+                    line: 1, contains: "unknown key")
+        assertError("[workspace.2.display.'']\nlayout = 'fixed'\n", path: "workspace.2.display", line: 1, contains: "can't be empty")
+    }
+
+    @Test func `Fullscreen width`() throws {
+        #expect(try Config.parse("").fullscreenWidth(forWorkspace: 1) == 1)
+        #expect(try Config.parse("fullscreen-width = 1\n").fullscreenWidth == 1, "an integer 1 is a number too")
+        let config = try Config.parse("""
+        fullscreen-width = 0.8
+        [display.dell]
+        fullscreen-width = 0.55
+        [display.main]
+        gaps.inner = 2
+        [workspace.2]
+        fullscreen-width = 0.7
+        [workspace.2.display.built-in]
+        fullscreen-width = 0.9
+        [workspace.3]
+        layout = 'accordion'
+        [workspace.3.display.dell]
+        fullscreen-width = 0.6
+        """)
+        let dell = Monitor(name: "DELL U3421WE", isMain: true, count: 2)
+        let laptop = Monitor(name: "Built-in Retina Display", isMain: false, count: 2)
+        #expect(config.fullscreenWidth(forWorkspace: 1) == 0.8, "the top-level value")
+        #expect(config.fullscreenWidth(forWorkspace: 1, on: laptop) == 0.8)
+        #expect(config.fullscreenWidth(forWorkspace: 1, on: dell) == 0.55, "a display table overrides it; one without the key does not")
+        #expect(config.fullscreenWidth(forWorkspace: 2, on: dell) == 0.7, "a workspace table overrides the display's")
+        #expect(config.fullscreenWidth(forWorkspace: 2, on: laptop) == 0.9, "and its own display table that")
+        #expect(config.fullscreenWidth(forWorkspace: 3, on: laptop) == 0.8, "a workspace table without the key inherits")
+        #expect(config.fullscreenWidth(forWorkspace: 3, on: dell) == 0.6)
+        #expect(config.fullscreenWidth(forWorkspace: nil, on: dell) == 0.55)
+        assertError("fullscreen-width = 0.0\n", path: "fullscreen-width", line: 1, contains: "0.1 to 1")
+        assertError("fullscreen-width = 1.5\n", path: "fullscreen-width", line: 1, contains: "0.1 to 1")
+        assertError("[display.main]\nfullscreen-width = 2.0\n", path: "display.main.fullscreen-width", line: 2, contains: "0.1 to 1")
+        assertError("[workspace.2]\nfullscreen-width = 0.05\n", path: "workspace.2.fullscreen-width", line: 2, contains: "0.1 to 1")
+        assertError("[workspace.2.display.main]\nfullscreen-width = 0.0\n", path: "workspace.2.display.main.fullscreen-width",
+                    line: 2, contains: "0.1 to 1")
+    }
+
+    @Test func `Lone window width cascades independently`() throws {
+        #expect(try Config.parse("").loneWindowWidth == nil)
+        #expect(try Config.parse("").loneWindowWidth(forWorkspace: 1) == 1)
+        #expect(Config.default.loneWindowWidth == nil)
+        #expect(try Config.parse("lone-window-width = 1").loneWindowWidth == 1)
+        #expect(try Config.parse("lone-window-width = 0.1").loneWindowWidth == 0.1)
+        let config = try Config.parse("""
+        fullscreen-width = 1.0
+        lone-window-width = 0.75
+        [display.main]
+        lone-window-width = 0.6
+        [display.dell]
+        lone-window-width = 0.55
+        [display.'dell u']
+        gaps.inner = 2
+        [workspace.2]
+        lone-window-width = 0.7
+        [workspace.2.display.built-in]
+        lone-window-width = 0.9
+        [workspace.3]
+        fullscreen-width = 0.4
+        [workspace.3.display.dell]
+        lone-window-width = 0.8
+        [workspace.4]
+        lone-window-width = 0.65
+        [workspace.4.display.main]
+        fullscreen-width = 0.4
+        """)
+        let dell = Monitor(name: "DELL U3421WE", isMain: true, count: 2)
+        let laptop = Monitor(name: "Built-in Retina Display", isMain: false, count: 2)
+        #expect(config.loneWindowWidth(forWorkspace: 1) == 0.75)
+        #expect(config.loneWindowWidth(forWorkspace: 1, on: laptop) == 0.75)
+        #expect(config.loneWindowWidth(forWorkspace: nil, on: dell) == 0.55)
+        #expect(config.loneWindowWidth(forWorkspace: 2, on: dell) == 0.7)
+        #expect(config.loneWindowWidth(forWorkspace: 2, on: laptop) == 0.9)
+        #expect(config.loneWindowWidth(forWorkspace: 3, on: laptop) == 0.75, "exhaust the lone-window cascade before falling back")
+        #expect(config.loneWindowWidth(forWorkspace: 3, on: dell) == 0.8)
+        #expect(config.loneWindowWidth(forWorkspace: 4, on: dell) == 0.65, "an omitted display key inherits its workspace's width")
+        #expect(config.fullscreenWidth(forWorkspace: 1, on: dell) == 1)
+    }
+
+    @Test func `Lone window width falls back to resolved fullscreen width`() throws {
+        let config = try Config.parse("""
+        fullscreen-width = 0.8
+        [display.main]
+        fullscreen-width = 0.6
+        [workspace.2]
+        fullscreen-width = 0.7
+        [workspace.2.display.main]
+        fullscreen-width = 0.9
+        """)
+        let monitor = Monitor(name: "Built-in", isMain: true, count: 1)
+        #expect(config.loneWindowWidth(forWorkspace: 1) == 0.8)
+        #expect(config.loneWindowWidth(forWorkspace: nil, on: monitor) == 0.6)
+        #expect(config.loneWindowWidth(forWorkspace: 2) == 0.7)
+        #expect(config.loneWindowWidth(forWorkspace: 2, on: monitor) == 0.9)
+    }
+
+    @Test func `Lone window width validates every level`() {
+        for prefix in ["", "display.main.", "workspace.2.", "workspace.2.display.main."] {
+            let table = prefix.isEmpty ? "" : "[\(prefix.dropLast())]\n"
+            for value in ["0.0", "1.5"] {
+                assertError("\(table)lone-window-width = \(value)\n", path: "\(prefix)lone-window-width",
+                            line: prefix.isEmpty ? 1 : 2, contains: "0.1 to 1")
+            }
+        }
+    }
+
     @Test func `Unknown top-level key fails`() {
         assertError("workspaces = 3\ngap = 8\n", path: "gap", line: 2, contains: "unknown key")
         assertError("config-version = 1\n", path: "config-version", line: 1, contains: "unknown key")
@@ -131,6 +273,27 @@ struct ConfigTests {
         let accordion = try Config.parse("[accordion]\npadding = 12\norientation = 'keep'\n").accordion
         #expect(accordion.padding == 12)
         #expect(accordion.orientation == .keep)
+    }
+
+    @Test func scrolling() throws {
+        #expect(Config().scrolling.columnWidth == 0.49)
+        #expect(try Config.parse("[scrolling]\ncolumn-width = 0.5\n").scrolling.columnWidth == 0.5)
+        #expect(try Config.parse("default-layout = 'scrolling'\n").defaultLayout == .scrolling)
+        assertError("[scrolling]\ncolumn-width = 1.5\n", path: "scrolling.column-width", line: 2, contains: "0.1 to 1")
+    }
+
+    @Test func master() throws {
+        #expect(Config().master == Master())
+        #expect(Config().master.size == 0.6)
+        #expect(Config().master.side == .left)
+        let master = try Config.parse("[master]\nsize = 0.55\nside = 'right'\n").master
+        #expect(master.size == 0.55)
+        #expect(master.side == .right)
+        #expect(try Config.parse("default-layout = 'master'\n").defaultLayout == .master)
+        #expect(try Config.parse("[workspace.2]\nlayout = 'master'\n").workspaceLayouts[2]?.layout == .master)
+        assertError("[master]\nsize = 0.95\n", path: "master.size", line: 2, contains: "0.1 to 0.9")
+        assertError("[master]\nsize = nan\n", path: "master.size", line: 2, contains: "0.1 to 0.9")
+        assertError("[master]\nside = 'top'\n", path: "master.side", line: 2, contains: "'left', 'right', 'center'")
     }
 
     @Test func `Syntax error has line`() {
@@ -168,6 +331,33 @@ struct ConfigTests {
         assertError("[borders]\nexclude-apps = 'com.apple.finder'\n", path: "borders.exclude-apps", line: 2, contains: "list of strings")
     }
 
+    @Test func `Follow app activation`() throws {
+        #expect(try Config.parse("").followAppActivation == FollowAppActivation())
+        #expect(try Config.parse("follow-app-activation = true\n").followAppActivation.enabled)
+        #expect(try !Config.parse("follow-app-activation = false\n").followAppActivation.enabled)
+
+        let table = try Config.parse("""
+        [follow-app-activation]
+        enabled = false
+        exclude-apps = ['com.synology.SynologyDrive', 'com.apple.TextEdit']
+        """).followAppActivation
+        #expect(!table.enabled)
+        #expect(table.excludeApps == ["com.synology.SynologyDrive", "com.apple.TextEdit"])
+
+        let excludeOnly = try Config.parse("""
+        [follow-app-activation]
+        exclude-apps = ['com.synology.SynologyDrive']
+        """).followAppActivation
+        #expect(excludeOnly.enabled)
+        #expect(!excludeOnly.follows(bundleID: "com.synology.SynologyDrive"))
+        #expect(excludeOnly.follows(bundleID: "com.apple.TextEdit"))
+        #expect(excludeOnly.follows(bundleID: nil))
+
+        assertError("follow-app-activation = 'yes'\n", path: "follow-app-activation", line: 1, contains: "true or false")
+        assertError("[follow-app-activation]\nexclude-apps = 'com.apple.finder'\n", path: "follow-app-activation.exclude-apps", line: 2, contains: "list of strings")
+        assertError("[follow-app-activation]\npaused = true\n", path: "follow-app-activation.paused", line: 2, contains: "unknown key")
+    }
+
     @Test func `Binding values`() throws {
         let config = try Config.parse("""
         [mode.main]
@@ -188,8 +378,9 @@ struct ConfigTests {
         assertError("[mode.main]\nalt-a = []\n", path: "mode.main.alt-a", line: 2, contains: "can't be empty")
         assertError("[mode.main]\nalt-a = 3\n", path: "mode.main.alt-a", line: 2, contains: "command string")
         assertError("[mode.main]\nalt-a = ['x', 3]\n", path: "mode.main.alt-a", line: 2, contains: "command string")
-        assertError("[mode.main]\nalt-hyper-a = 'x'\n", path: "mode.main.alt-hyper-a", line: 2, contains: "'alt-hyper-a'")
+        assertError("[mode.main]\nalt-super-a = 'x'\n", path: "mode.main.alt-super-a", line: 2, contains: "'alt-super-a'")
         assertError("[mode.main]\nalt-shift-a = 'x'\nshift-alt-a = 'y'\n", path: "mode.main.shift-alt-a", line: 3, contains: "bound twice")
+        assertError("[mode.main]\nhyper-a = 'x'\nctrl-alt-cmd-shift-a = 'y'\n", path: "mode.main.ctrl-alt-cmd-shift-a", line: 3, contains: "bound twice")
         assertError("[mode.main.binding]\nalt-a = 'x'\n", path: "mode.main.binding", line: 1, contains: "unknown key 'binding'")
     }
 
@@ -222,9 +413,35 @@ struct ConfigTests {
         #expect(second.matches(appId: nil, appName: nil, title: "", kind: .normal), "a rule with no conditions matches everything")
     }
 
+    @Test func `Window rule matches the bundle ID by regex`() throws {
+        let config = try Config.parse("""
+        [[rules]]
+        app-id-regex = '^co\\.ensili\\.'
+        run = 'layout floating'
+
+        [[rules]]
+        app-id = 'co.ensili.Scrivener'
+        app-id-regex = 'scrivener$'
+        run = 'layout floating'
+        """)
+        var expected = WindowRule()
+        expected.appIdRegex = "^co\\.ensili\\."
+        expected.run = ["layout floating"]
+        #expect(config.rules.first == expected)
+
+        let prefix = config.rules[0], both = config.rules[1]
+        #expect(prefix.matches(appId: "co.ensili.Scrivener", appName: "Scrivener", title: "", kind: .normal))
+        #expect(prefix.matches(appId: "CO.Ensili.Other", appName: nil, title: "", kind: .normal), "case-insensitive")
+        #expect(!prefix.matches(appId: "uk.co.ensili.x", appName: nil, title: "", kind: .normal), "anchored by the pattern")
+        #expect(!prefix.matches(appId: nil, appName: "Scrivener", title: "", kind: .normal), "no bundle ID never matches")
+        #expect(both.matches(appId: "co.ensili.Scrivener", appName: nil, title: "", kind: .normal))
+        #expect(!both.matches(appId: "co.ensili.scrivener", appName: nil, title: "", kind: .normal), "app-id stays exact")
+    }
+
     @Test func `Bad window rules fail`() {
         assertError("[[rules]]\napp-id = 'x'\n", path: "rules[0].run", line: 1, contains: "every rule needs 'run'")
         assertError("[[rules]]\ntitle = '('\nrun = 'x'\n", path: "rules[0].title", line: 2, contains: "not a valid regex")
+        assertError("[[rules]]\napp-id-regex = '['\nrun = 'x'\n", path: "rules[0].app-id-regex", line: 2, contains: "not a valid regex")
         assertError("[[rules]]\nkind = 'popup'\nrun = 'x'\n", path: "rules[0].kind", line: 2, contains: "'normal', 'dialog', 'sheet', 'panel'")
         assertError("[[rules]]\nif.app-id = 'x'\nrun = 'y'\n", path: "rules[0].if", line: 2, contains: "unknown key")
     }
@@ -238,12 +455,14 @@ struct ConfigTests {
         workspace-changed = ['exec-and-forget sketchybar --trigger workspace_change']
         focus-changed = []
         mode-changed = ['exec-and-forget sketchybar --trigger mode_changed', 'retile']
+        display-changed = 'layout accordion'
         """).hooks
         #expect(hooks.startup == ["exec-and-forget brew services restart sketchybar"])
         #expect(hooks.workspaceChanging == ["exec-and-forget sketchybar --trigger workspace_changing"])
         #expect(hooks.workspaceChanged == ["exec-and-forget sketchybar --trigger workspace_change"])
         #expect(hooks.focusChanged == [])
         #expect(hooks.modeChanged == ["exec-and-forget sketchybar --trigger mode_changed", "retile"])
+        #expect(hooks.displayChanged == ["layout accordion"])
         assertError("[hooks]\nmode-changed = [1]\n", path: "hooks.mode-changed", line: 2, contains: "command string")
         assertError("[hooks]\nstartup = ['']\n", path: "hooks.startup", line: 2, contains: "can't be empty")
         assertError("[hooks]\non-startup = 'x'\n", path: "hooks.on-startup", line: 2, contains: "unknown key")
@@ -269,6 +488,25 @@ struct ConfigTests {
         assertError("[focus-follows-mouse]\naccordion = true\n", path: "focus-follows-mouse.accordion", line: 2, contains: "unknown key")
     }
 
+    @Test func `Trackpad swipe`() throws {
+        let defaults = Config.default.swipe
+        #expect(defaults == Swipe())
+        #expect(!defaults.enabled)
+        #expect(defaults.spaceSwitch == .instant)
+        #expect(!defaults.vertical)
+        let swipe = try Config.parse("""
+        [swipe]
+        enabled = true
+        space-switch = 'native'
+        vertical = true
+        """).swipe
+        #expect(swipe.enabled)
+        #expect(swipe.spaceSwitch == .native)
+        #expect(swipe.vertical)
+        assertError("[swipe]\nspace-switch = 'slide'\n", path: "swipe.space-switch", line: 2, contains: "'instant', 'native'")
+        assertError("[swipe]\nfingers = 3\n", path: "swipe.fingers", line: 2, contains: "unknown key")
+    }
+
     @Test func `Animations and drag`() throws {
         #expect(Config.default.animations == Animations())
         #expect(Config.default.drag == Drag())
@@ -278,12 +516,28 @@ struct ConfigTests {
         duration-ms = 300
         [drag]
         placeholders = false
+        split-trigger = 'alt'
+        split-delay-ms = 250
         """)
         #expect(!config.animations.enabled)
         #expect(config.animations.durationMs == 300)
         #expect(!config.drag.placeholders)
+        #expect(config.drag.splitTrigger == .alt)
+        #expect(config.drag.splitDelayMs == 250)
+        assertError("[drag]\nsplit-trigger = 'option'\n", path: "drag.split-trigger", line: 2, contains: "not one of")
+        assertError("[drag]\nsplit-delay-ms = -1\n", path: "drag.split-delay-ms", line: 2, contains: "0 or more")
         assertError("[animations]\nduration-ms = -1\n", path: "animations.duration-ms", line: 2, contains: "0 to 1000")
         assertError("[drag]\nghost = true\n", path: "drag.ghost", line: 2, contains: "unknown key")
+    }
+
+    @Test func `Modifier sides`() throws {
+        #expect(Config.default.modifiers == ModifierSides())
+        let config = try Config.parse("[modifiers]\nalt = 'left'\nshift = 'right'\n")
+        #expect(config.modifiers.alt == .left)
+        #expect(config.modifiers.ctrl == .both)
+        #expect(config.modifiers.shift == .right)
+        assertError("[modifiers]\nalt = 'up'\n", path: "modifiers.alt", line: 2, contains: "'both', 'left', 'right'")
+        assertError("[modifiers]\nfn = 'left'\n", path: "modifiers.fn", line: 2, contains: "unknown key")
     }
 
     @Test func `Load from missing file fails`() {

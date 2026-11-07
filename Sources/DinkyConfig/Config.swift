@@ -12,6 +12,8 @@ public struct Config: Equatable {
     /// `[workspace-to-display]`: by workspace number, the display patterns it lives on, the first that matches
     /// a connected display winning. Other workspaces, and these when no pattern matches, live on the main display.
     public var workspaceDisplays: [Int: [MonitorPattern]] = [:]
+    /// Renumber workspaces when their Spaces are reordered, rather than moving windows back to keep the numbers.
+    public var followSpaceOrder = false
     /// Workspace layout, with 'tiles' retained as the old name for dwindle.
     public var defaultLayout = LayoutKind.tiles
     /// Whether dinky tiles numbered workspaces unless overridden.
@@ -19,17 +21,26 @@ public struct Config: Equatable {
     /// Workspace numbers (1-based) with their own tiling settings, resolved against the top-level defaults.
     public var workspaceLayouts: [Int: WorkspaceSettings] = [:]
     /// Cmd-Tab and Dock clicks go through the fast switch.
-    public var followAppActivation = true
+    public var followAppActivation = FollowAppActivation()
     /// Float standard windows whose fullscreen button is missing or disabled, as AeroSpace does.
     public var floatWindowsWithoutFullscreen = true
+    /// The share of the width inside the outer gaps a fullscreen window takes, centred.
+    /// 1 fills the width. `[display.<pattern>]` and workspace tables override it.
+    public var fullscreenWidth = 1.0
+    /// A lone window's share, or nil to use the resolved fullscreen width.
+    public var loneWindowWidth: Double?
     public var accordion = Accordion()
+    public var scrolling = Scrolling()
+    public var master = Master()
     public var gaps = Gaps()
     /// `[display.<pattern>]` overrides, in file order.
     public var displays: [DisplayOverride] = []
     public var borders = Borders()
     public var focusFollowsMouse = FocusFollowsMouse()
+    public var swipe = Swipe()
     public var animations = Animations()
     public var drag = Drag()
+    public var modifiers = ModifierSides()
     public var hooks = Hooks()
     /// `[[rules]]`, in file order.
     public var rules: [WindowRule] = []
@@ -45,6 +56,15 @@ public struct Config: Equatable {
 
     /// The config shipped with dinky, used when the user has none.
     public static let `default` = try! parse(defaultTOML)
+
+    /// Write the default config to `url`, creating its folder, if there is nothing there yet. A symlink counts
+    /// even when what it points to is missing, such as a dotfiles checkout not cloned yet: writing would replace it.
+    public static func writeDefaultIfMissing(at url: URL) {
+        // Unlike fileExists, attributesOfItem describes a symlink itself rather than following it.
+        guard (try? FileManager.default.attributesOfItem(atPath: url.path)) == nil else { return }
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? (defaultTOML + "\n").write(to: url, atomically: true, encoding: .utf8)
+    }
 
     public static func load(from url: URL) throws(ConfigError) -> Config {
         let toml: String
@@ -92,6 +112,7 @@ public struct Config: Equatable {
             }
             try assignments.done()
         }
+        followSpaceOrder = try t.bool("follow-space-order") ?? followSpaceOrder
         defaultLayout = try t.choice("default-layout") ?? defaultLayout
         defaultTiling = try t.bool("default-tiling") ?? defaultTiling
         if let workspacesTable = try t.table("workspace") {
@@ -100,12 +121,16 @@ public struct Config: Equatable {
                     throw ConfigError(path: workspacesTable.path(number), "expected a positive workspace number")
                 }
                 workspaceLayouts[index] = try WorkspaceSettings(workspacesTable.table(number)!,
-                                                                tiling: defaultTiling, layout: defaultLayout)
+                                                                base: WorkspaceSettings(tiling: defaultTiling, layout: defaultLayout))
             }
         }
-        followAppActivation = try t.bool("follow-app-activation") ?? followAppActivation
+        followAppActivation = try FollowAppActivation(t, "follow-app-activation") ?? followAppActivation
         floatWindowsWithoutFullscreen = try t.bool("float-windows-without-fullscreen") ?? floatWindowsWithoutFullscreen
+        fullscreenWidth = try t.windowWidth("fullscreen-width") ?? fullscreenWidth
+        loneWindowWidth = try t.windowWidth("lone-window-width")
         accordion = try t.table("accordion").map(Accordion.init) ?? accordion
+        scrolling = try t.table("scrolling").map(Scrolling.init) ?? scrolling
+        master = try t.table("master").map(Master.init) ?? master
         gaps = try t.table("gaps").map { try gaps.applying(GapsPatch($0)) } ?? gaps
         if let displayTable = try t.table("display") {
             for pattern in displayTable.keys {
@@ -114,8 +139,10 @@ public struct Config: Equatable {
         }
         borders = try t.table("borders").map(Borders.init) ?? borders
         focusFollowsMouse = try t.table("focus-follows-mouse").map(FocusFollowsMouse.init) ?? focusFollowsMouse
+        swipe = try t.table("swipe").map(Swipe.init) ?? swipe
         animations = try t.table("animations").map(Animations.init) ?? animations
         drag = try t.table("drag").map(Drag.init) ?? drag
+        modifiers = try t.table("modifiers").map(ModifierSides.init) ?? modifiers
         hooks = try t.table("hooks").map(Hooks.init) ?? hooks
         rules = try t.tables("rules")?.map(WindowRule.init) ?? []
         if let modeTable = try t.table("mode") {
@@ -128,48 +155,110 @@ public struct Config: Equatable {
 }
 
 public enum LayoutKind: String, CaseIterable {
-    case tiles, dwindle, accordion, fixed
+    case tiles, dwindle, accordion, fixed, scrolling, master
 }
 
 public enum ExpansionKind: String, CaseIterable {
     case rows, columns, accordion
 }
 
-/// A workspace's tiling settings: a `[workspace.N]` table with omitted keys taken from the top-level settings.
+/// A workspace's tiling settings: a `[workspace.N]` table with omitted keys taken from the top-level settings,
+/// or a `[workspace.N.display.<pattern>]` table with omitted keys taken from its workspace's.
 public struct WorkspaceSettings: Equatable {
     public var tiling: Bool
     public var layout: LayoutKind
     public var rows = 1
     public var columns = 1
     public var expand = ExpansionKind.columns
+    /// `fullscreen-width` from this table or the workspace's it inherits from; nil leaves it to the display's or
+    /// the top-level value. See `Config.fullscreenWidth(forWorkspace:on:)`.
+    public var fullscreenWidth: Double?
+    /// A lone window's share from this table or its workspace, before display and top-level resolution.
+    public var loneWindowWidth: Double?
+    /// `[workspace.N.display.<pattern>]`: the settings that replace these on the displays a pattern matches,
+    /// in file order.
+    public var displays: [WorkspaceOnDisplay] = []
 
     public init(tiling: Bool, layout: LayoutKind) {
         self.tiling = tiling
         self.layout = layout
     }
 
-    init(_ t: Table, tiling: Bool, layout: LayoutKind) throws {
-        self.tiling = try t.bool("tiling") ?? tiling
-        self.layout = try t.choice("layout") ?? layout
+    /// Display tables are read only in a workspace's own table, not nested in one another.
+    init(_ t: Table, base: WorkspaceSettings, readsDisplays: Bool = true) throws {
+        self = base
+        displays = []
+        tiling = try t.bool("tiling") ?? tiling
+        layout = try t.choice("layout") ?? layout
         let columns: Int? = try t.int("columns")
         let rows: Int? = try t.int("rows")
         let expand: ExpansionKind? = try t.choice("expand")
         if let columns, columns < 1 { throw ConfigError(path: t.path("columns"), "must be at least 1") }
         if let rows, rows < 1 { throw ConfigError(path: t.path("rows"), "must be at least 1") }
-        try t.done()
-        if self.layout != .fixed, let key = columns != nil ? "columns" : rows != nil ? "rows" : expand != nil ? "expand" : nil {
+        if layout != .fixed, let key = columns != nil ? "columns" : rows != nil ? "rows" : expand != nil ? "expand" : nil {
             throw ConfigError(path: t.path(key), "only valid for a fixed layout")
         }
         self.rows = rows ?? self.rows
         self.columns = columns ?? self.columns
         self.expand = expand ?? self.expand
+        fullscreenWidth = try t.windowWidth("fullscreen-width") ?? fullscreenWidth
+        loneWindowWidth = try t.windowWidth("lone-window-width") ?? loneWindowWidth
+        if readsDisplays, let displayTable = try t.table("display") {
+            for pattern in displayTable.keys {
+                guard !pattern.isEmpty else { throw ConfigError(path: displayTable.path, "a display pattern can't be empty") }
+                let settings = try WorkspaceSettings(displayTable.table(pattern)!, base: self, readsDisplays: false)
+                displays.append(WorkspaceOnDisplay(pattern: MonitorPattern(pattern), settings: settings))
+            }
+        }
+        try t.done()
     }
 }
 
+/// One `[workspace.N.display.<pattern>]` table.
+public struct WorkspaceOnDisplay: Equatable {
+    public var pattern: MonitorPattern
+    public var settings: WorkspaceSettings
+}
+
 extension Config {
-    /// The settings of the workspace with this number, the top-level ones for an unnumbered workspace.
-    public func settings(forWorkspace number: Int?) -> WorkspaceSettings {
-        number.flatMap { workspaceLayouts[$0] } ?? WorkspaceSettings(tiling: defaultTiling, layout: defaultLayout)
+    /// The settings of the workspace with this number, the top-level ones for an unnumbered workspace. On
+    /// `monitor`, the workspace's most specific matching display table replaces them, the last of equals winning.
+    public func settings(forWorkspace number: Int?, on monitor: Monitor? = nil) -> WorkspaceSettings {
+        let settings = number.flatMap { workspaceLayouts[$0] } ?? WorkspaceSettings(tiling: defaultTiling, layout: defaultLayout)
+        guard let monitor else { return settings }
+        var best: WorkspaceOnDisplay?
+        for display in settings.displays where display.pattern.matches(monitor)
+            && display.pattern.specificity >= best?.pattern.specificity ?? .min {
+            best = display
+        }
+        return best?.settings ?? settings
+    }
+
+    /// The share of the width a fullscreen window takes on the workspace with this number on
+    /// `monitor`: the workspace's own tables' value, else the most specific matching `[display.<pattern>]`'s, else
+    /// the top-level `fullscreen-width`.
+    public func fullscreenWidth(forWorkspace number: Int?, on monitor: Monitor? = nil) -> Double {
+        if let width = settings(forWorkspace: number, on: monitor).fullscreenWidth { return width }
+        guard let monitor else { return fullscreenWidth }
+        return overrides(for: monitor).last { $0.fullscreenWidth != nil }?.fullscreenWidth ?? fullscreenWidth
+    }
+
+    /// Resolve the lone-window share independently, falling back only after every level has been checked.
+    public func loneWindowWidth(forWorkspace number: Int?, on monitor: Monitor? = nil) -> Double {
+        if let width = settings(forWorkspace: number, on: monitor).loneWindowWidth { return width }
+        if let monitor, let width = overrides(for: monitor).last(where: { $0.loneWindowWidth != nil })?.loneWindowWidth {
+            return width
+        }
+        return loneWindowWidth ?? fullscreenWidth(forWorkspace: number, on: monitor)
+    }
+}
+
+extension Table {
+    /// Window widths share the same range at every level of the config.
+    func windowWidth(_ key: String) throws -> Double? {
+        guard let width = try double(key) else { return nil }
+        guard (0.1...1).contains(width) else { throw ConfigError(path: path(key), "must be 0.1 to 1") }
+        return width
     }
 }
 
@@ -191,6 +280,44 @@ public struct Accordion: Equatable {
         orientation = try t.choice("orientation") ?? orientation
         try t.done()
     }
+}
+
+/// `[scrolling]`: the scrolling layout's columns.
+public struct Scrolling: Equatable {
+    /// A new column's width, as a share of the display's width inside the outer gaps. Omarchy's 0.49 fits two
+    /// columns side by side with a sliver of margin; a lone column always fills the display.
+    public var columnWidth = 0.49
+
+    public init() {}
+
+    init(_ t: Table) throws {
+        columnWidth = try t.double("column-width") ?? columnWidth
+        guard (0.1...1).contains(columnWidth) else { throw ConfigError(path: t.path("column-width"), "must be 0.1 to 1") }
+        try t.done()
+    }
+}
+
+/// `[master]`: the master layout's master window, after Hyprland's `master` category.
+public struct Master: Equatable {
+    /// The master's share of the display's width inside the outer gaps while other windows are stacked beside it.
+    /// Hyprland calls it `mfact`. Alone, the master fills the display.
+    public var size = 0.6
+    /// The side the master takes; the stack goes on the other, or on both of a centred master. Hyprland calls it
+    /// `orientation`.
+    public var side = MasterSide.left
+
+    public init() {}
+
+    init(_ t: Table) throws {
+        size = try t.double("size") ?? size
+        guard (0.1...0.9).contains(size) else { throw ConfigError(path: t.path("size"), "must be 0.1 to 0.9") }
+        side = try t.choice("side") ?? side
+        try t.done()
+    }
+}
+
+public enum MasterSide: String, CaseIterable {
+    case left, right, center
 }
 
 /// Below the target, or above it as a ring that never covers content or takes clicks.
@@ -225,6 +352,38 @@ public struct Borders: Equatable {
     }
 }
 
+/// `follow-app-activation = true`, or a table for apps not to follow.
+public struct FollowAppActivation: Equatable {
+    public var enabled = true
+    /// Bundle IDs whose activation is not followed, such as a menu bar app whose popover counts as a window.
+    public var excludeApps: [String] = []
+
+    public init() {}
+
+    init(_ t: Table) throws {
+        enabled = try t.bool("enabled") ?? enabled
+        excludeApps = try t.strings("exclude-apps") ?? excludeApps
+        try t.done()
+    }
+
+    /// `key` in `parent` as written, `true`, `false` or a table; nil when it is absent.
+    init?(_ parent: Table, _ key: String) throws {
+        if parent.isTable(key) {
+            try self.init(parent.table(key)!)
+        } else if let enabled = try parent.bool(key) {
+            self.init()
+            self.enabled = enabled
+        } else {
+            return nil
+        }
+    }
+
+    /// Whether activating the app with this bundle ID switches to its Space.
+    public func follows(bundleID: String?) -> Bool {
+        !(bundleID.map(excludeApps.contains) ?? false)
+    }
+}
+
 public struct FocusFollowsMouse: Equatable {
     public var enabled = false
     /// How long the pointer must rest on a window before it takes focus.
@@ -241,6 +400,32 @@ public struct FocusFollowsMouse: Equatable {
         accordionEdges = try t.bool("accordion-edges") ?? accordionEdges
         try t.done()
     }
+}
+
+/// `[swipe]`: the trackpad swipe that switches Spaces (three fingers, or four if macOS is set so) moves focus
+/// between a tiled workspace's windows first, and switches Space only past the last one.
+public struct Swipe: Equatable {
+    public var enabled = false
+    /// How a swipe past the last window switches Space.
+    public var spaceSwitch = SpaceSwitch.instant
+    /// Whether the swipe up and down, Mission Control's and App Exposé's, focuses the windows below and above first.
+    public var vertical = false
+
+    public init() {}
+
+    init(_ t: Table) throws {
+        enabled = try t.bool("enabled") ?? enabled
+        spaceSwitch = try t.choice("space-switch") ?? spaceSwitch
+        vertical = try t.bool("vertical") ?? vertical
+        try t.done()
+    }
+}
+
+/// `instant`: before macOS 27, dinky owns the swipe and switches past the edge once the fingers lift.
+/// `native`: macOS receives the whole swipe, so a full swipe can both move focus and switch Space.
+/// On macOS 27+, instant falls back to native; attached IOHID payload suppression is not validated.
+public enum SpaceSwitch: String, CaseIterable {
+    case instant, native
 }
 
 /// `[animations]`: windows glide to their tiles instead of jumping. Off while macOS's Reduce Motion is on.
@@ -260,14 +445,50 @@ public struct Animations: Equatable {
 }
 
 /// `[drag]`: dragging a tiled window with the mouse.
+/// `[drag] split-trigger`: resting the pointer on a tile for `split-delay-ms`, or holding a modifier key.
+public enum SplitTrigger: String, CaseIterable {
+    case off, hold, alt, ctrl, cmd, shift
+}
+
 public struct Drag: Equatable {
     /// Outline the tile a dragged window came from and the one it will swap with.
     public var placeholders = true
+    /// What makes a drop split the tile under the pointer instead of swapping. Off by default.
+    public var splitTrigger = SplitTrigger.off
+    /// How long the pointer must rest on the tile first, with `split-trigger = 'hold'`.
+    public var splitDelayMs = 500
 
     public init() {}
 
     init(_ t: Table) throws {
         placeholders = try t.bool("placeholders") ?? placeholders
+        splitTrigger = try t.choice("split-trigger") ?? splitTrigger
+        splitDelayMs = try t.int("split-delay-ms") ?? splitDelayMs
+        guard splitDelayMs >= 0 else { throw ConfigError(path: t.path("split-delay-ms"), "must be 0 or more") }
+        try t.done()
+    }
+}
+
+/// Which of a modifier's two keys bindings answer to.
+public enum ModifierSide: String, CaseIterable {
+    case both, left, right
+}
+
+/// `[modifiers]`: a modifier limited to one side is only a binding's modifier from that side's key; the other
+/// key types as usual, so right Option can still make special characters while left Option drives dinky.
+public struct ModifierSides: Equatable {
+    public var alt = ModifierSide.both
+    public var ctrl = ModifierSide.both
+    public var cmd = ModifierSide.both
+    public var shift = ModifierSide.both
+
+    public init() {}
+
+    init(_ t: Table) throws {
+        alt = try t.choice("alt") ?? alt
+        ctrl = try t.choice("ctrl") ?? ctrl
+        cmd = try t.choice("cmd") ?? cmd
+        shift = try t.choice("shift") ?? shift
         try t.done()
     }
 }
@@ -284,6 +505,8 @@ public struct Hooks: Equatable {
     public var focusChanged: [String] = []
     /// When the binding mode changes.
     public var modeChanged: [String] = []
+    /// When a display connects or disconnects.
+    public var displayChanged: [String] = []
 
     public init() {}
 
@@ -293,6 +516,7 @@ public struct Hooks: Equatable {
         workspaceChanged = try t.commands("workspace-changed", allowEmpty: true) ?? workspaceChanged
         focusChanged = try t.commands("focus-changed", allowEmpty: true) ?? focusChanged
         modeChanged = try t.commands("mode-changed", allowEmpty: true) ?? modeChanged
+        displayChanged = try t.commands("display-changed", allowEmpty: true) ?? displayChanged
         try t.done()
     }
 }

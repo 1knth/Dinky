@@ -51,6 +51,43 @@ struct ParseTests {
         #expect(try parse("layout accordion horizontal vertical") == .layout([.accordion, .horizontal, .vertical]))
         #expect(try parse("layout h_tiles v_tiles h_accordion v_accordion") == .layout([.hTiles, .vTiles, .hAccordion, .vAccordion]))
         #expect(try parse("layout floating h_accordion auto") == .layout([.floating, .hAccordion, .auto]))
+        #expect(throws: CommandError.self) { try parse("layout scrolling") }
+        #expect(throws: CommandError.self) { try parse("layout master") }
+        #expect(throws: CommandError.self) { try parse("layout dwindle") }
+    }
+
+    @Test func `workspace-layout takes dwindle, master and scrolling`() throws {
+        #expect(try parse("workspace-layout master") == .workspaceLayout([.master]))
+        #expect(try parse("workspace-layout dwindle master scrolling") == .workspaceLayout([.dwindle, .master, .scrolling]))
+        #expect(throws: CommandError.self) { try parse("workspace-layout") }
+        #expect(throws: CommandError.self) { try parse("workspace-layout tiles") }
+    }
+
+    @Test func `A workspace is described by its layout, a fixed one as dwindle`() {
+        #expect(WorkspaceLayoutName.describing(.dwindle(.accordion)) == .dwindle)
+        #expect(WorkspaceLayoutName.describing(.fixed(rows: 1, columns: 2, expand: .columns)) == .dwindle)
+        #expect(WorkspaceLayoutName.describing(.master) == .master)
+        #expect(WorkspaceLayoutName.describing(.scrolling) == .scrolling)
+    }
+
+    @Test func `Workspace layouts toggle and cycle`() {
+        let toggle: [WorkspaceLayoutName] = [.dwindle, .master]
+        #expect(nextLayout(in: toggle, current: [.dwindle]) == .master)
+        #expect(nextLayout(in: toggle, current: [.master]) == .dwindle)
+        #expect(nextLayout(in: toggle, current: [.scrolling]) == .dwindle, "none describes it")
+        #expect(nextLayout(in: toggle + [.scrolling], current: [.scrolling]) == .dwindle)
+    }
+
+    @Test func `Several layouts cycle from the last that describes the window`() {
+        let cycle: [LayoutName] = [.tiles, .accordion, .vertical]
+        #expect(nextLayout(in: cycle, current: [.tiling, .tiles, .horizontal, .hTiles]) == .accordion)
+        #expect(nextLayout(in: cycle, current: [.tiling, .accordion, .horizontal, .hAccordion]) == .vertical)
+        #expect(nextLayout(in: cycle, current: [.tiling, .tiles, .vertical, .vTiles]) == .tiles)
+        #expect(nextLayout(in: cycle, current: [.floating]) == .tiles, "none describes it")
+        let floating: [LayoutName] = [.floating, .tiling]
+        #expect(nextLayout(in: floating, current: [.tiling, .tiles]) == .floating)
+        #expect(nextLayout(in: floating, current: [.floating]) == .tiling)
+        #expect(nextLayout(in: [LayoutName.accordion], current: [.tiling, .accordion]) == .accordion)
     }
 
     @Test func `Layout names set mode, orientation or both`() {
@@ -102,8 +139,8 @@ struct ParseTests {
     /// One line that parses, per documented command.
     private static let knownGood = [
         "workspace 1", "workspace-back-and-forth", "move-window-to-workspace 2 --follow", "move-window-to-display next",
-        "focus left", "focus-monitor next", "move left", "join-with left", "resize smart +10", "layout tiles",
-        "fullscreen", "flatten-workspace-tree", "balance-sizes", "retile", "clear-minimum-sizes", "mode main", "reload-config", "enable on",
+        "focus left", "focus-monitor next", "move left", "join-with left", "resize smart +10", "layout tiles", "workspace-layout master",
+        "fullscreen", "flatten-workspace-tree", "balance-sizes", "swap-with-master", "retile", "clear-minimum-sizes", "mode main", "reload-config", "enable on",
         "list-workspaces", "list-windows", "list-monitors", "list-displays", "list-modes", "debug-state", "exec-and-forget true",
     ]
 
@@ -173,6 +210,19 @@ struct QuotingTests {
         let args = ["list-windows", "--format", "%{window-id} | %{app-name}", "--workspace", "1", "it's"]
         #expect(Command.words(Command.line(args)) == args)
         #expect(Command.line(["workspace", "3"]) == "workspace 3")
+    }
+
+    @Test(arguments: [#"it's "x""#, #"a"b'c"#, #"'""#, #"''"""#, #"say "hi""#])
+    func `Line round-trips a word with both kinds of quote`(word: String) {
+        let args = ["list-windows", "--format", word, "--workspace", "1"]
+        #expect(Command.words(Command.line(args)) == args)
+    }
+
+    // A combining mark joins the character before it into one Character, quote and space included.
+    @Test(arguments: ["\u{301}e", "a \u{301}b", "\u{301}", "it's \u{301}", "x\u{301}'y\"\u{301}", "'\u{301}\"", "'\u{301}"])
+    func `Line round-trips a word with combining marks`(word: String) {
+        let args = ["list-windows", "--format", word, "--workspace", "1"]
+        #expect(Command.words(Command.line(args)) == args)
     }
 
     @Test func `Exec-and-forget line is passed as written`() {

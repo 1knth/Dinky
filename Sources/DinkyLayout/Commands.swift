@@ -27,6 +27,12 @@ extension Workspace {
         return candidates.min { $0.distance < $1.distance }?.id
     }
 
+    /// The window a trackpad swipe toward `direction` focuses: the focused window's neighbour that way, a column of
+    /// the scrolling strip, an accordion child or a tile. Nil at the edge, where the swipe is macOS's again.
+    public func swipeTarget(_ direction: Direction) -> WindowID? {
+        focused.flatMap { neighbor(of: $0, direction) }
+    }
+
     /// Swap two windows' places in the tree, keeping both tiles' sizes. Focus stays where it was.
     @discardableResult
     public mutating func swap(_ first: WindowID, _ second: WindowID) -> Bool {
@@ -37,13 +43,42 @@ extension Workspace {
         return true
     }
 
+    /// Whether dropping `id` on `target` can split the target's tile, see `split`. Not in the fixed, master and
+    /// scrolling layouts, whose cells, stack and columns are not split.
+    public func canSplit(_ target: WindowID, with id: WindowID) -> Bool {
+        guard id != target, contains(id), contains(target), !isScrolling, !isMasterTree else { return false }
+        if case .fixed = algorithm, isFixedTree { return false }
+        return true
+    }
+
+    /// Take `id` out of its place and give it the `side` half of `target`'s tile, the target keeping the other
+    /// half. Focus stays where it was.
+    @discardableResult
+    public mutating func split(_ target: WindowID, with id: WindowID, on side: Direction) -> Bool {
+        guard canSplit(target, with: id), let path = root.path(of: id), var destination = root.path(of: target) else { return false }
+        isFullscreen = false
+        detach(path, adjusting: &destination)
+        let pair: [Node] = side.isForward ? [.window(target), .window(id)] : [.window(id), .window(target)]
+        root.modify(at: Array(destination.dropLast())) {
+            $0.replace(at: destination.last!, with: .container(Container(ContainerOrientation(side.orientation), .tiles, pair)))
+        }
+        normalize()
+        if let focused { focus(focused) }
+        return true
+    }
+
     /// Move the focused window one step in `direction`, AeroSpace style: swap with a sibling window, enter a
     /// sibling container, or leave the container at its edge. At the workspace edge, wraps the root in a new
     /// container along that axis, so a window leaves a root accordion for a tile beside it; if the root already
-    /// tiles that way, does nothing.
+    /// tiles that way, does nothing. The scrolling layout moves columns instead, see `moveInStrip`.
     @discardableResult
     public mutating func move(_ direction: Direction) -> Bool {
         isFullscreen = false
+        if isMasterTree { return moveInMaster(direction) }
+        return isScrolling ? moveInStrip(direction) : moveInTree(direction)
+    }
+
+    mutating func moveInTree(_ direction: Direction) -> Bool {
         guard let focused, let path = root.path(of: focused) else { return false }
         if case .fixed = algorithm, isFixedTree {
             let (column, row) = switch direction {
@@ -81,7 +116,7 @@ extension Workspace {
             var outer = Array(path.prefix(depth + 1))
             detach(path, adjusting: &outer)
             root.modify(at: Array(outer.dropLast())) { $0.insert(.window(focused), at: outer.last! + (forward ? 1 : 0)) }
-        } else if axisOfContainer(at: [], in: layout) != axis || (root.mode == .accordion && root.children.count > 1) {
+        } else if !isScrolling, axisOfContainer(at: [], in: layout) != axis || (root.mode == .accordion && root.children.count > 1) {
             root.modify(at: parentPath) { $0.remove(at: index) }
             root = Container(ContainerOrientation(axis), .tiles, [.container(root)])
             root.insert(.window(focused), at: forward ? 1 : 0)
@@ -98,9 +133,15 @@ extension Workspace {
     @discardableResult
     public mutating func join(_ direction: Direction) -> Bool {
         isFullscreen = false
+        return isScrolling ? joinInStrip(direction) : joinInTree(direction)
+    }
+
+    /// `atRoot` joins at the root, as the strip does for its columns; otherwise the window joins at the deepest
+    /// container along the direction with a neighbour there.
+    mutating func joinInTree(_ direction: Direction, atRoot: Bool = false) -> Bool {
         guard let focused, let path = root.path(of: focused) else { return false }
         let forward = direction.isForward, offset = forward ? 1 : -1, layout = tiledLayout()
-        guard let depth = path.indices.last(where: { depth in
+        guard let depth = atRoot ? 0 : path.indices.last(where: { depth in
             let prefix = Array(path.prefix(depth))
             return axisOfContainer(at: prefix, in: layout) == direction.orientation
                 && root.container(at: prefix).children.indices.contains(path[depth] + offset)
@@ -125,9 +166,11 @@ extension Workspace {
     /// or the nearest one running along `axis` if given. Siblings give or take space proportionally; no share
     /// drops below `minimumRatio` and the window does not shrink below its minimum size. False when nothing
     /// visibly changed.
+    /// In the scrolling layout, a width or smart resize changes the column's width.
     @discardableResult
     public mutating func resize(by delta: CGFloat, along axis: Orientation? = nil) -> Bool {
         isFullscreen = false
+        if isScrolling, axis != .vertical { return resizeColumn(by: delta) }
         guard let focused, var path = root.path(of: focused) else { return false }
         let layout = tiledLayout()
         while let index = path.popLast() {
@@ -139,8 +182,12 @@ extension Workspace {
             let smallest = parent.children[index].minimumExtent(along, gap: gaps.inner(along), padding: accordionPadding, minimumSizes)
             let old = parent.ratios[index]
             let smallestOther = parent.ratios.enumerated().filter { $0.offset != index }.map(\.element).min()!
-            let lower = max(Self.minimumRatio, min(Double(smallest / extent), old))
-            let upper = 1 - Self.minimumRatio * (1 - old) / smallestOther
+            // A share may shrink to the larger of `minimumRatio` and its minimum size, and grow until the smallest
+            // sibling, scaled down with the others, reaches `minimumRatio`. Neither bound crosses the current share:
+            // eleven or more siblings, or a container spliced into its parent, sit below the minimum already, and
+            // must not be pushed further below it.
+            let lower = min(old, max(Self.minimumRatio, Double(smallest / extent)))
+            let upper = max(old, 1 - Self.minimumRatio * (1 - old) / smallestOther)
             let new = min(max(old + Double(delta / extent), lower), upper)
             guard abs(new - old) > 1e-9 else { return false }
             let (oldRoot, oldFrame) = (root, tiledLayout().frames[focused])

@@ -22,6 +22,8 @@ final class DinkyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     /// Other tiling window managers seen running at the last refresh.
     private var otherTilers: [String] = []
+    /// Whether the key bindings' event tap exists. Creating it can fail right after Accessibility is granted.
+    private var hotkeysActive = true
     private var socket: SocketServer?
     private let onboarding = Onboarding()
     private var signals: [DispatchSourceSignal] = []
@@ -32,7 +34,7 @@ final class DinkyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ note: Notification) {
         AppState.shared.loadConfig()
-        socket = SocketServer(handle: handleCommand)
+        socket = SocketServer(path: socketPath, handle: handleCommand)
         // `kill` and logout quit through NSApplication, so windows are restored on the way out.
         for sig in [SIGTERM, SIGINT] {
             signal(sig, SIG_IGN)
@@ -54,13 +56,12 @@ final class DinkyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.button?.font = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .bold)
         statusItem.menu = NSMenu()
         statusItem.menu?.delegate = self
-        _ = AppState.shared.hotkeys.start()
         // First, so the follower sees every Space change from here on, the first arrangement's included.
         installActivationFollower()
         AppState.shared.startCoordinator()
         if let windows = AppState.shared.coordinator?.model { noteGoneWindows(in: windows) }
         AppState.shared.numbers.start()
-        AppState.shared.numbers.observe { [weak self] in self?.refresh() }
+        AppState.shared.numbers.observe { [weak self] _ in self?.refresh() }
         AppState.shared.displays.observe { [weak self] _ in self?.refresh() }
         // Nothing publishes the enabled state, the config error or other tilers starting and quitting.
         Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.refresh() }
@@ -78,7 +79,13 @@ final class DinkyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             otherTilers = tilers
             if !tilers.isEmpty { print("app: \(otherTilersWarning(tilers))") }
         }
-        let trouble = state.configError != nil || !otherTilers.isEmpty
+        // Tries again on every refresh until the tap exists; once it does, this returns at once.
+        let keys = state.hotkeys.start()
+        if keys != hotkeysActive {
+            hotkeysActive = keys
+            print(keys ? "app: key bindings on" : "app: key bindings off, could not create the keyboard event tap (Accessibility?)")
+        }
+        let trouble = state.configError != nil || !otherTilers.isEmpty || !hotkeysActive
         statusItem.button?.title = (workspace.map { "\($0)" } ?? "?") + (trouble ? "!" : "")
         statusItem.button?.appearsDisabled = !state.enabled
     }
@@ -104,6 +111,10 @@ final class DinkyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if !otherTilers.isEmpty {
             menu.addItem(withTitle: otherTilersWarning(otherTilers), action: nil, keyEquivalent: "")
+        }
+        if !hotkeysActive {
+            menu.addItem(withTitle: "Key bindings are off: dinky can't read the keyboard. Check Accessibility in System Settings.",
+                         action: nil, keyEquivalent: "")
         }
         menu.addItem(.separator())
 
@@ -139,6 +150,7 @@ final class DinkyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ])))
         menu.addItem(submenu("Layout", items([
             ("Tiles", "layout tiles"), ("Accordion", "layout accordion"), nil,
+            ("Dwindle", "workspace-layout dwindle"), ("Master", "workspace-layout master"), ("Scrolling", "workspace-layout scrolling"), nil,
             ("Horizontal", "layout horizontal"), ("Vertical", "layout vertical"),
             ("Follow Longer Side", "layout auto"), nil,
             ("Toggle Floating", "layout floating tiling"),

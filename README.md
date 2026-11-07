@@ -22,7 +22,11 @@ Open dinky and grant Accessibility when asked. Windows tile as they open.
 
 Learn more:
 
+- [Concepts](https://dinky.rodeo/concepts/) and [Layouts](https://dinky.rodeo/layouts/)
 - [Configuration](https://dinky.rodeo/configuration/)
 - [Commands](https://dinky.rodeo/commands/)
+
+Window rules can match or exclude Accessibility identifiers to distinguish auxiliary
+windows from documents with the same title. See [window rules](https://dinky.rodeo/configuration/#rules).
 
 MIT licensed.

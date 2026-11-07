@@ -4,15 +4,6 @@ import DinkyConfig
 import DinkyLayout
 import DinkyPrivate
 
-/// What a command answers: a short line for the CLI, and whether it worked.
-struct Reply {
-    var ok: Bool
-    var text: String
-
-    static func ok(_ text: String) -> Reply { Reply(ok: true, text: text) }
-    static func error(_ text: String) -> Reply { Reply(ok: false, text: text) }
-}
-
 // Runs commands from bindings, the CLI and the menu against what exists today. Main thread only.
 // Workspaces are numbered across displays; `prev` and `next` step through the focused display's.
 enum Dispatcher {
@@ -50,6 +41,8 @@ enum Dispatcher {
             return focusMonitor(number: n)
         case .layout(let names):
             return layout(names, window: window)
+        case .workspaceLayout(let names):
+            return workspaceLayout(names, window: window)
         case .move(let direction):
             return tree("move \(direction)") { $0.move(direction) }
         case .joinWith(let direction):
@@ -67,6 +60,8 @@ enum Dispatcher {
             return tree("flatten-workspace-tree") { $0.flatten(); return true }
         case .balanceSizes:
             return tree("balance-sizes") { $0.balanceSizes(); return true }
+        case .swapWithMaster:
+            return tree("swap-with-master") { $0.swapWithMaster() }
         case .retile:
             guard let coordinator = AppState.shared.coordinator else { return .error("tiling is not running") }
             coordinator.reconcile()
@@ -190,27 +185,29 @@ enum Dispatcher {
 
     // MARK: Layout tree
 
-    /// Runs a change on the focused window's tree; `change` returns false when there was nothing to do.
+    /// Runs a change on the focused window's tree; `change` returns false when there was nothing to do, which
+    /// succeeds like `workspace N` on the workspace showing: the window is already where it was asked to go.
     private static func tree(_ name: String, _ change: (inout Workspace) -> Bool) -> Reply {
         guard let coordinator = AppState.shared.coordinator else { return .error("tiling is not running") }
         switch coordinator.command(change) {
         case nil: return .error("\(name): the focused window is not tiled")
-        case false?: return .error("\(name): nothing to do")
+        case false?: return .ok("\(name): nothing to do")
         case true?: return .ok(name)
         }
     }
 
-    /// Applies the first layout that does not describe the window now, or the first if all do:
-    /// floating or tiling for the window, a mode, an orientation or both for its container (tiling it first if it floats).
+    /// Applies the layout after the last that describes the window now (see `nextLayout`): floating or tiling
+    /// for the window, or a mode, an orientation or both for its container, which in a master layout is the stack
+    /// and in a scrolling layout its column. Anything but floating tiles a floating window first.
     private static func layout(_ names: [LayoutName], window: WindowID?) -> Reply {
         guard let coordinator = AppState.shared.coordinator else { return .error("tiling is not running") }
         let id = window ?? coordinator.focusedWindow
         guard let floating = coordinator.isFloating(id) else { return .error("layout: no window dinky manages is focused") }
         var current: [LayoutName] = floating ? [.floating] : [.tiling]
-        if !floating, let container = coordinator.container(of: id), let axis = coordinator.containerAxis(of: id) {
+        if !floating, let (container, axis) = coordinator.layoutContainer(of: id) {
             current += LayoutName.describing(container.mode, axis: axis, auto: container.orientation == .auto)
         }
-        let name = names.first { !current.contains($0) } ?? names[0]
+        let name = nextLayout(in: names, current: current)
         switch name {
         case .floating, .tiling:
             coordinator.setFloating(id, name == .floating)
@@ -219,6 +216,19 @@ enum Dispatcher {
             coordinator.command(on: id) { $0.setLayout(name.mode, name.orientation) }
         }
         return .ok("layout \(name.rawValue)")
+    }
+
+    /// Switches the window's workspace to the layout after the one it has now (see `nextLayout`),
+    /// tiling a floating window first.
+    private static func workspaceLayout(_ names: [WorkspaceLayoutName], window: WindowID?) -> Reply {
+        guard let coordinator = AppState.shared.coordinator else { return .error("tiling is not running") }
+        let id = window ?? coordinator.focusedWindow
+        guard let floating = coordinator.isFloating(id) else { return .error("workspace-layout: no window dinky manages is focused") }
+        if floating { coordinator.setFloating(id, false) }
+        guard let algorithm = coordinator.tilingAlgorithm(of: id) else { return .error("workspace-layout: the window is not tiled") }
+        let name = nextLayout(in: names, current: [WorkspaceLayoutName.describing(algorithm)])
+        coordinator.switchLayout(to: name, for: id)
+        return .ok("workspace-layout \(name.rawValue)")
     }
 
     // MARK: Windows
@@ -268,7 +278,7 @@ enum Dispatcher {
     /// tiled one.
     private static func keepOffset(of wid: WindowID, from: Display, to: Display) {
         guard from.uuid != to.uuid, AppState.shared.coordinator?.isFloating(wid) != false,
-              let pid = windowPID(wid), let element = axWindow(pid: pid, wid: wid) else { return }
+              let pid = windowPID(wid), let element = axWindow(pid: pid, wid: wid, timeout: FrameApplier.timeout) else { return }
         let frame = dinky_window_info(wid).frame
         var origin = CGPoint(x: to.frame.minX + max(0, frame.minX - from.frame.minX),
                              y: to.frame.minY + max(0, frame.minY - from.frame.minY))
@@ -286,4 +296,3 @@ enum Dispatcher {
         return nil
     }
 }
-

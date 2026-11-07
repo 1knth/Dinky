@@ -18,20 +18,22 @@ prints it.
 | `workspace-back-and-forth` | Switch to the previous workspace. |
 | `move-window-to-workspace <n\|prev\|next> [--follow]` | Move the focused window, and with `--follow` go too. |
 | `move-window-to-display <next\|prev> [--follow]` | Move the focused window to another display's workspace. |
-| `focus <left\|down\|up\|right> [--boundaries <b>] [--boundaries-action <a>]` | Focus the nearest window. `--boundaries all-monitors-outer-frame` continues onto the next display. `--boundaries-action` is `stop`, `fail`, `wrap-around-the-workspace` (`--wrap-around`) or `wrap-around-all-monitors`. |
+| `focus <left\|down\|up\|right> [--boundaries <b>] [--boundaries-action <a>]` | Focus the nearest window. `--boundaries` is `workspace` (default) or `all-monitors-outer-frame`, which continues onto the next display. `--boundaries-action` is `stop` (default), `fail`, `wrap-around-the-workspace` (`--wrap-around`) or `wrap-around-all-monitors`, which needs `all-monitors-outer-frame`. |
 | `focus-monitor <left\|down\|up\|right\|next\|prev\|n>` | Focus a display. |
 | `move <left\|down\|up\|right>` | Move the focused window in the tree. |
 | `join-with <left\|down\|up\|right>` | Put the focused window and its neighbour in a new container. |
 | `resize <smart\|width\|height> <+n\|-n>` | Resize by n points. |
-| `layout <tiles\|accordion\|horizontal\|vertical\|auto\|h_tiles\|v_tiles\|h_accordion\|v_accordion\|floating\|tiling>...` | Set the container's layout, or float/tile the window. Given several, applies the first that isn't current, so `layout floating tiling` toggles. |
-| `fullscreen` | Toggle filling the workspace (not macOS full screen). |
-| `flatten-workspace-tree` | Put every window back into the workspace's configured layout. |
+| `layout <tiles\|accordion\|horizontal\|vertical\|auto\|h_tiles\|v_tiles\|h_accordion\|v_accordion\|floating\|tiling>...` | Set the layout of the focused window's container, or float/tile the window. In a [master layout](configuration.md#master) the container is the stack, in a [scrolling layout](configuration.md#scrolling) the window's column. Given several, applies the one after the current one, so `layout floating tiling` and `layout tiles accordion` toggle. Acts on the focused window, tiling it first if it floats, so it does nothing on an empty workspace. |
+| `workspace-layout <dwindle\|master\|scrolling>...` | Switch the focused window's workspace to its tree (`dwindle`, as its config gives it), to [master](configuration.md#master) with the focused window as the master, or to [scrolling](configuration.md#scrolling). The switch holds until the next. Given several, applies the one after the current one, so `workspace-layout dwindle master` toggles and `workspace-layout dwindle master scrolling` cycles. |
+| `fullscreen` | Toggle filling the workspace (not macOS full screen). [`fullscreen-width`](configuration.md#top-level) narrows and centres it. |
+| `flatten-workspace-tree` | Put every window back into the workspace's layout, in order, undoing tree edits. A scrolling workspace keeps its column widths. |
 | `balance-sizes` | Give every window an equal share. |
+| `swap-with-master` | In a [master layout](configuration.md#master), swap the focused window with the master, or the master with the top of the stack. |
 | `retile` | Re-read windows and re-apply every layout. |
 | `clear-minimum-sizes` | Forget the minimum window sizes learned for every app and re-apply every layout. |
 | `mode <name>` | Switch binding mode. |
 | `reload-config` | Reload the config. |
-| `enable <on\|off\|toggle>` | Turn dinky on or off. Off restores windows. |
+| `enable <on\|off\|toggle>` | Turn dinky on or off. Off restores windows, takes their borders away and turns key bindings off too, so turn it back on from the menu or with `dinky enable on`. While off, dinky leaves new windows, `[[rules]]`, Spaces and workspaces alone; turning it on tiles what opened meanwhile, where it is. |
 | `list-workspaces`, `list-windows`, `list-monitors`, `list-displays`, `list-modes` | See [Scripting](#scripting). `list-displays` = `list-monitors`. |
 | `debug-state` | Tiling state as JSON, for bug reports. |
 | `exec-and-forget <shell command>` | Run with `/bin/sh -c` without waiting. Output goes to the log. |
@@ -45,13 +47,16 @@ app's Space has no number, nor does the Space of a display without workspaces.
 ## Command line
 
 The app binary is the CLI. `dinky <command>` sends a command to the running app
-and exits 1 on errors or when it isn't running. CLI-only commands:
+and exits 1 on errors or when it isn't running. A command with nothing to do
+succeeds: `move left` on a window already at the left edge prints
+`move left: nothing to do` and exits 0, as `workspace 1` does on workspace 1.
+CLI-only commands:
 
 | Command | |
 |---|---|
 | `app` | Run the app in the foreground, logging to the terminal. |
 | `doctor [--config <path>]` | Check the config and macOS settings, and that no other tiling window manager is running. |
-| `recover` | Restore windows left tiled by a crash. |
+| `recover` | Ask the running app to restore windows a crashed session left tiled. |
 | `debug events\|windows` | Print window events or windows, without the app. |
 | `version`, `-v`, `--version` | Print the version and build number. |
 
@@ -64,12 +69,34 @@ answered with `ok` or `error` and the reply.
 printf 'workspace 2\n' | nc -U "$TMPDIR/dinky.sock"
 ```
 
+Requests are UTF-8, up to 1 MiB, and may contain newlines. After writing the
+request, close the connection's writing half (`shutdown(SHUT_WR)`) and read the
+reply until EOF. The CLI and macOS `nc` do this automatically. A newline alone
+does not finish a request. The app rejects an incomplete request after two seconds
+without incoming data, or an oversized or invalid UTF-8 request, without running it.
+
+**Upgrading raw clients from 0.23:** sending a newline and waiting is no longer
+enough; half-close the writing side to submit the command. The normal CLI and
+macOS `nc` already do this.
+
+The CLI also rejects replies over 1 MiB (including the status header), invalid
+UTF-8 replies and transport failures rather than printing partial output. The
+command may already have run when receiving its reply fails. Narrow large list
+queries with filters or `--format`, or use a raw socket client for larger replies.
+
 ## Recovery
 
 dinky journals each window's original frame and Space before tiling it. `enable
-off`, quitting, `kill` and logging out put them all back. After a crash, the
-menu offers to restore them (or `dinky recover`); dinky stays off until `dinky
-enable on`.
+off`, quitting, `kill` and logging out put them all back. A window that can't
+be put back (display gone, app not answering) stays journaled and is tried again
+by the next disable, quit or `dinky recover`, unless you move it first. After a
+crash, the menu offers to restore them (or `dinky recover`); dinky stays off
+until `dinky enable on`.
+
+While Mission Control or App Exposé is detected, automatic layout writes,
+animations and restacking pause. Visible workspaces apply their pending layout
+when the overview closes; hidden workspaces wait until shown. Disabling or
+quitting still restores the original windows during overview.
 
 ## Scripting
 
@@ -82,18 +109,22 @@ command name.
 | Query | Flags | Default format |
 |---|---|---|
 | `list-workspaces` | `--all`, `--focused`, `--monitor <focused\|all\|n>...`, `--visible [no]`, `--empty [no]`, `--format` | `%{workspace}` |
-| `list-windows` | `--all`, `--focused`, `--monitor <focused\|all\|n>...`, `--workspace <focused\|visible\|n>...`, `--app-bundle-id <id>`, `--format` | `%{window-id}%{right-padding} \| %{app-name}%{right-padding} \| %{window-title}` |
+| `list-windows` | `--all`, `--focused`, `--monitor <focused\|all\|n>...`, `--workspace <focused\|visible\|n>...`, `--app-bundle-id <id>` (or `--app-id`), `--format` | `%{window-id}%{right-padding} \| %{app-name}%{right-padding} \| %{window-title}` |
 | `list-monitors` | `--focused [no]`, `--format` | `%{monitor-id}%{right-padding} \| %{monitor-name}` |
 | `list-modes` | `--current` | Mode names, `main` first |
 
 </div>
 
-Without a display flag, queries cover the focused display. Format variables:
+Without a display flag, `list-workspaces` and `list-windows` cover the focused
+display; `list-monitors` lists every display. `list-windows` leaves out windows
+an app has hidden rather than closed, such as a settings window closed with
+Cmd-W that the app keeps around. Format variables:
 
 - `%{right-padding}`, `%{newline}`, `%{tab}`
 - Workspaces: `workspace`, `workspace-is-focused`, `workspace-is-visible`,
-  `monitor-id`, `monitor-name`, `monitor-is-main`
-- Windows: `window-id`, `window-title`, `window-layout`,
+  `workspace-layout` (`dwindle`, `fixed`, `master` or `scrolling`, empty on a
+  full-screen Space), `monitor-id`, `monitor-name`, `monitor-is-main`
+- Windows: `window-id`, `window-title`, `window-identifier`, `window-layout`,
   `window-parent-container-layout`, `window-is-floating`,
   `window-is-fullscreen`, `app-name`, `app-bundle-id`, `app-pid`, and the
   workspace variables
@@ -118,4 +149,23 @@ The workspace hooks set `DINKY_WORKSPACE` (empty on a full-screen Space),
 fires only for dinky's own switches, so draw the target there and the real
 state on `workspace-changed`, which always follows. `mode-changed` sets
 `DINKY_MODE` and `DINKY_PREV_MODE`; `dinky list-modes --current` prints the
-mode at any time. `exec-and-forget` has Homebrew on `PATH`.
+mode at any time. `exec-and-forget` has `dinky` and Homebrew on `PATH`.
+
+With `follow-space-order`, renumbering can send `workspace-changed` with equal
+`DINKY_WORKSPACE` and `DINKY_PREV_WORKSPACE`: the workspace contents changed even
+though the visible number did not. Bars should still refresh on that notification.
+See [hooks](configuration.md#hooks) for switch settlement and renumbering behavior.
+
+### Docking
+
+For a workspace's layout per display, use
+[`[workspace.<number>.display.<pattern>]`](configuration.md#workspacenumberdisplaypattern).
+For anything else, `display-changed` runs once the workspaces have moved after
+a display connects or disconnects. It sets `DINKY_DISPLAYS` and
+`DINKY_PREV_DISPLAYS`, the number of displays now and before;
+`dinky list-monitors` names them.
+
+```toml
+[hooks]
+display-changed = ['exec-and-forget [ "$DINKY_DISPLAYS" = 1 ] && ~/bin/laptop-mode.sh || ~/bin/desk-mode.sh']
+```

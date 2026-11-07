@@ -4,17 +4,19 @@
 #import <AppKit/AppKit.h>
 #import <mach/mach_time.h>
 
-// Switches Spaces with the legacy Dock swipe only on macOS 15; all other majors use mimi's augmented swipe.
+// Switches Spaces with the legacy Dock swipe before macOS 27 and mimi's augmented swipe on macOS 27+.
 // RESULTS.md records the other paths the spike tried and why this one won.
 
 // Private CGEvent field numbers for a synthetic Dock swipe.
 static const int kEventTypeField = 55;             // kCGSEventTypeField
+static const int kEventGesture = 29;               // kCGSEventGesture
 static const int kEventDockControl = 30;           // kCGSEventDockControl
 static const int kGestureHIDType = 110;            // kCGEventGestureHIDType
 static const int kHIDEventTypeDockSwipe = 23;      // kIOHIDEventTypeDockSwipe
 static const int kGestureSwipeMask = 115;          // kCGEventGestureSwipeMask
 static const int kGestureSwipeMotion = 123;        // kCGEventGestureSwipeMotion
 static const int kGestureMotionHorizontal = 1;     // kCGGestureMotionHorizontal
+static const int kGestureMotionVertical = 2;       // kCGGestureMotionVertical
 static const int kGestureSwipeProgress = 124;      // kCGEventGestureSwipeProgress
 static const int kGestureSwipePositionX = 125;     // kCGEventGestureSwipePositionX
 static const int kGestureSwipePositionY = 126;     // kCGEventGestureSwipePositionY
@@ -27,6 +29,15 @@ static const int kSourceUnixProcessIDAlias = 169;  // kCGEventSourceUnixProcessI
 static const int kPhaseBegan = 1;
 static const int kPhaseChanged = 2;
 static const int kPhaseEnded = 4;
+
+// Identify each event, not the next N events: a physical swipe can interleave with a posted switch.
+static int64_t own_swipe_tag(void) { return ((int64_t)0x44494E4B << 32) | (uint32_t)getpid(); }
+
+static void post_dock_event(CGEventRef event)
+{
+    CGEventSetIntegerValueField(event, kCGEventSourceUserData, own_swipe_tag());
+    CGEventPost(kCGSessionEventTap, event);
+}
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
@@ -82,6 +93,12 @@ static const uint8_t kEventDataFormatVersion = 2;
 static const double kMimiZoomDeltaY = 3.0;          // empirically required
 static const double kMimiPositionX = 0.1;           // empirically required
 static const double kMimiVelocity = 9999.0;         // high enough to skip the animation
+// The legacy swipe's velocity. At 200 or more macOS skips the animation and never tells the windows of the
+// Space it lands on that they are visible again, so apps that stop drawing while hidden, like Ghostty, stay
+// blank until something else brings them forward. At 100 a three-swipe switch only went two Spaces and lost
+// the update again; at 50 every single and back-to-back switch landed and updated, about 60-120 ms per swipe.
+// Measured on an Intel Mac with macOS 26.7.1.
+static const double kLegacyVelocity = 50.0;
 static const CFTimeInterval kMimiStepDelay = 0.03;  // mimi kMimiSpaceGestureProcessingDelay
 
 static int32_t fixed_1616(double value)
@@ -191,8 +208,23 @@ static CGEventRef dock_swipe_augment(CGEventRef event)
     return augmented;
 }
 
-// mimi mimiCreateAugmentedDockSwipeEvent. sign is +1 toward higher Space indices.
-static CGEventRef mimi_create_event(int phase, double sign)
+// mimi MimiDockSwipeRequiresAugmentation: the Dock reads the IOHID payload from macOS 27 on. Before that it
+// reads the plain CGEvent fields, with the Space-index sign.
+static bool requires_augmentation(void)
+{
+    return NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27;
+}
+
+// mimi mimiAugmentedDockSwipeSign: the sign the macOS 27 payload is read with. It runs opposite to the
+// Space-index direction, and the scroll direction setting reverses synthetic swipes too.
+static double augmented_sign(double sign)
+{
+    NSNumber *natural = [NSUserDefaults.standardUserDefaults objectForKey:@"com.apple.swipescrolldirection"];
+    return (natural ? natural.boolValue : true) ? -sign : sign;
+}
+
+// mimi mimiCreateAugmentedDockSwipeEvent. rawSign is the payload's, from augmented_sign.
+static CGEventRef mimi_create_event(int phase, double rawSign)
 {
     CGEventRef event = CGEventCreate(NULL);
     if (!event) return NULL;
@@ -203,14 +235,13 @@ static CGEventRef mimi_create_event(int phase, double sign)
     CGEventSetIntegerValueField(event, kGesturePhase, phase);
     CGEventSetIntegerValueField(event, kGesturePhaseAlias, phase);
 
-    // The payload uses the raw HID sign convention, opposite to the Space-index direction.
-    CGEventSetDoubleValueField(event, kGestureSwipeProgress, -sign);
+    CGEventSetDoubleValueField(event, kGestureSwipeProgress, rawSign);
     CGEventSetDoubleValueField(event, kGestureSwipePositionX, kMimiPositionX);
     CGEventSetDoubleValueField(event, kGestureZoomDeltaY, kMimiZoomDeltaY);
     CGEventSetDoubleValueField(event, kSourceUnixProcessIDAlias, (double)mach_absolute_time());
 
     if (phase == kPhaseEnded) {
-        CGEventSetDoubleValueField(event, kGestureSwipeVelocityX, -sign * kMimiVelocity);
+        CGEventSetDoubleValueField(event, kGestureSwipeVelocityX, rawSign * kMimiVelocity);
     }
 
     CGEventRef augmented = dock_swipe_augment(event);
@@ -218,22 +249,23 @@ static CGEventRef mimi_create_event(int phase, double sign)
     return augmented;
 }
 
-// Legacy Dock swipe encoding, used only on macOS 15.
-static bool mimi_post_legacy_swipe(double sign)
+// mimi's legacy swipe for macOS before 27: began and ended, the sign and velocity in the CGEvent fields.
+// Only the last swipe of a switch needs the slow velocity, since only the Space it lands on must redraw; the
+// ones before it go at kMimiVelocity and skip their animation, so a multi-Space switch shows one slide.
+static bool legacy_post_swipe(double sign, bool last)
 {
+    double velocity = last ? kLegacyVelocity : kMimiVelocity;
     CGEventRef event = CGEventCreate(NULL);
     if (!event) return false;
-
     CGEventSetIntegerValueField(event, kEventTypeField, kEventDockControl);
     CGEventSetIntegerValueField(event, kGestureHIDType, kHIDEventTypeDockSwipe);
     CGEventSetIntegerValueField(event, kGestureSwipeMotion, kGestureMotionHorizontal);
     CGEventSetDoubleValueField(event, kGestureSwipeProgress, sign);
-    CGEventSetDoubleValueField(event, kGestureSwipeVelocityX, sign * kMimiVelocity);
-
+    CGEventSetDoubleValueField(event, kGestureSwipeVelocityX, sign * velocity);
     CGEventSetIntegerValueField(event, kGesturePhase, kPhaseBegan);
-    CGEventPost(kCGSessionEventTap, event);
+    post_dock_event(event);
     CGEventSetIntegerValueField(event, kGesturePhase, kPhaseEnded);
-    CGEventPost(kCGSessionEventTap, event);
+    post_dock_event(event);
     CFRelease(event);
     return true;
 }
@@ -242,22 +274,22 @@ static bool mimi_post_legacy_swipe(double sign)
 // replacing NSProcessInfo's process-wide operating-system version.
 static bool uses_legacy_swipe_for_major_version(NSInteger majorVersion)
 {
-    return majorVersion == 15;
+    return majorVersion < 27;
 }
 
 // Post using the encoding selected for a specific macOS major version.
 static bool mimi_post_swipe_for_major_version(double sign, NSInteger majorVersion)
 {
-    if (uses_legacy_swipe_for_major_version(majorVersion)) return mimi_post_legacy_swipe(sign);
-
+    if (uses_legacy_swipe_for_major_version(majorVersion)) return legacy_post_swipe(sign, true);
+    double rawSign = augmented_sign(sign);
     static const int phases[] = {kPhaseBegan, kPhaseChanged, kPhaseEnded};
     for (size_t i = 0; i < sizeof(phases) / sizeof(phases[0]); i++) {
-        CGEventRef event = mimi_create_event(phases[i], sign);
+        CGEventRef event = mimi_create_event(phases[i], rawSign);
         if (!event) {
             fprintf(stderr, "switch: failed to build augmented dock swipe event (phase=%d)\n", phases[i]);
             return false;
         }
-        CGEventPost(kCGSessionEventTap, event);
+        post_dock_event(event);
         CFRelease(event);
     }
     return true;
@@ -289,7 +321,9 @@ static bool cursor_is_on_display(CGDirectDisplayID displayID)
 }
 
 // mimi MimiFocusSpaceUsingGesture, augmented branch. mimi pumps the run loop after every step and
-// once more for count+1 delays at the end; we skip the wait after the last step, Swift polls instead.
+// once more for count+1 delays at the end. We post the steps back to back and let Swift poll for the
+// landing: with a pause between steps the display lands on each Space on the way, and macOS activates
+// the front app there, which puts it into the Cmd-Tab order. Back to back, only the last one counts.
 //
 // The Dock swipes the display under the cursor; nothing in the event or the IOHID payload names a
 // display. So, as mimi, yabai and bobrwm do, warp the cursor to the centre of the target display
@@ -312,13 +346,14 @@ static bool mimi_post_swipes(double sign, int count, CGDirectDisplayID displayID
         pump(kMimiStepDelay);  // mimi waits this long after its warp too
     }
 
+    bool augmented = requires_augmentation();
     bool posted = true;
     for (int i = 0; i < count && posted; i++) {
-        posted = mimi_post_swipe(sign);
-        if (warp || i < count - 1) pump(kMimiStepDelay);  // with a warp, let the last swipe land first
+        posted = augmented ? mimi_post_swipe(sign) : legacy_post_swipe(sign, i == count - 1);
     }
 
     if (warp) {
+        pump(kMimiStepDelay);  // let the swipes land before the cursor leaves the display
         CGWarpMouseCursorPosition(restore);
         // A warp holds back real mouse movement for a moment; reattaching the mouse ends that.
         CGAssociateMouseAndMouseCursorPosition(true);
@@ -344,4 +379,58 @@ bool dinky_switch_to_space_index(int fromIndex, int toIndex, CFStringRef display
         return false;
     }
     return mimi_post_swipes(toIndex > fromIndex ? 1.0 : -1.0, abs(toIndex - fromIndex), displayID);
+}
+
+// Real Dock swipes, read by the trackpad swipe tap the way iss (github.com/joshuarli/iss) reads them.
+
+CGEventMask dinky_dock_swipe_event_mask(void)
+{
+    return (1ULL << kEventGesture) | (1ULL << kEventDockControl);
+}
+
+bool dinky_read_dock_swipe(CGEventRef event, DinkySwipePhase *phase, bool *vertical, int *direction)
+{
+    if (CGEventGetIntegerValueField(event, kEventTypeField) != kEventDockControl
+        || CGEventGetIntegerValueField(event, kGestureHIDType) != kHIDEventTypeDockSwipe) return false;
+    int64_t motion = CGEventGetIntegerValueField(event, kGestureSwipeMotion);
+    if (motion != kGestureMotionHorizontal && motion != kGestureMotionVertical) return false;
+    *vertical = motion == kGestureMotionVertical;
+    *phase = (DinkySwipePhase)CGEventGetIntegerValueField(event, kGesturePhase);
+    if (*phase != DinkySwipePhaseBegan && *phase != DinkySwipePhaseChanged
+        && *phase != DinkySwipePhaseEnded && *phase != DinkySwipePhaseCancelled) return false;
+    // The progress while the fingers move; a quick flick may only report a velocity as it ends.
+    double value = CGEventGetDoubleValueField(event, kGestureSwipeProgress);
+    if (value == 0.0) value = CGEventGetDoubleValueField(event, *vertical ? kGestureSwipeVelocityY : kGestureSwipeVelocityX);
+    if (value == 0.0) {
+        *direction = 0;
+    } else if (requires_augmentation()) {
+        // A real swipe's progress runs opposite to the sign a synthetic one is given toward the same Space: with
+        // natural scrolling on, positive heads for higher indices. Seen on 27.0.1; augmented_sign is its own inverse.
+        *direction = augmented_sign(value > 0.0 ? 1.0 : -1.0) > 0.0 ? -1 : 1;
+    } else {
+        // Toward higher indices is positive on macOS 26 and negative before it (iss).
+        bool reversed = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 26;
+        *direction = (value > 0.0) == reversed ? 1 : -1;
+    }
+    // Up and down run the other way round from sideways for the same sign. Seen on 27.0.1.
+    if (*vertical) *direction = -*direction;
+    return true;
+}
+
+bool dinky_is_gesture_event(CGEventRef event)
+{
+    return CGEventGetIntegerValueField(event, kEventTypeField) == kEventGesture;
+}
+
+bool dinky_can_suppress_dock_swipe(void)
+{
+    // The attached IOHID payload on 27+ is not changed by ordinary CGEvent setters. Until suppression is
+    // validated with a physical trackpad, observe these swipes without modifying or dropping any events.
+    return !requires_augmentation();
+}
+
+bool dinky_is_own_dock_swipe(CGEventRef event)
+{
+    return CGEventGetIntegerValueField(event, kCGEventSourceUserData) == own_swipe_tag()
+        || CGEventGetIntegerValueField(event, kCGEventSourceUnixProcessID) == getpid();
 }

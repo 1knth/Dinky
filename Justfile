@@ -1,8 +1,9 @@
 build:
-    swift build
+    swift build --jobs 4
 
 test: test-space-switch
-    swift test
+    swift test --jobs 4
+    python3 -m unittest discover -s scripts/tests -v
 
 test-space-switch:
     scripts/test-space-switch.sh
@@ -26,6 +27,10 @@ install: bundle
     mkdir -p ~/.local/bin
     ln -sf "$PWD/build/dinky.app/Contents/MacOS/dinky" ~/.local/bin/dinky
     ls -l ~/.local/bin/dinky
+
+# Serve the manual at http://localhost:4000, on every interface, and rebuild it as docs/ changes.
+docs:
+    cd docs && jekyll serve --livereload --host 0.0.0.0
 
 # Fuzz the debug build in the Tart VM: random actions, layout invariants checked after each. See scripts/fuzz.py.
 fuzz seed="1" steps="150": build

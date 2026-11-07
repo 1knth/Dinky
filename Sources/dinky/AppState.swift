@@ -34,20 +34,19 @@ final class AppState {
     let recovery = Recovery()
     private let hooks = Hooks()
     private let hoverFocus = HoverFocus()
+    private let swipeFocus: SwipeFocus
     private var watcher: ConfigWatcher?
 
-    private init() {
-        hotkeys.load(modes: config.modes)
+    init(swipeFocus: SwipeFocus = SwipeFocus()) {
+        self.swipeFocus = swipeFocus
+        hotkeys.load(modes: config.modes, sides: config.modifiers)
     }
 
     /// Loads `~/.config/dinky/dinky.toml`, writing the default config there first if it is missing.
     @discardableResult
     func loadConfig() -> ConfigError? {
         let url = Config.userConfigURL
-        if !FileManager.default.fileExists(atPath: url.path) {
-            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? (Config.defaultTOML + "\n").write(to: url, atomically: true, encoding: .utf8)
-        }
+        Config.writeDefaultIfMissing(at: url)
         apply(Result { () throws(ConfigError) in try Config.load(from: url) })
         if watcher == nil {
             watcher = ConfigWatcher(url: url) { [weak self] in self?.apply($0) }
@@ -59,13 +58,20 @@ final class AppState {
         guard coordinator == nil else { return }
         let coordinator = Coordinator(displays: displays, config: config)
         self.coordinator = coordinator
-        coordinator.start()
+        // A disable sent before Accessibility was granted had no coordinator to reach.
+        coordinator.enabled = enabled
+        // Journal the frames the model read before the first arrange writes any. Disabled, nothing is tiled, so
+        // nothing is journaled until enabling resumes it; a restore on quit would move windows dinky never touched.
+        coordinator.start {
+            recovery.start(model: coordinator.model, applier: coordinator.applier)
+            if enabled { recovery.resume() }
+        }
         // Once the windows are known, so each workspace's windows move with it, and before the hooks, which
         // report workspace numbers.
         numbers.arrange()
         hooks.start()
-        recovery.start(model: coordinator.model, applier: coordinator.applier)
         hoverFocus.update(config: config.focusFollowsMouse)
+        swipeFocus.update(config: config.swipe)
     }
 
     /// The one enable transition. Off stops tiling and puts every window back where it was before dinky
@@ -74,8 +80,12 @@ final class AppState {
     @discardableResult
     func setEnabled(_ on: Bool) -> String {
         if on { recovery.resume() }
+        let wasOn = enabled
         enabled = on
         propagateEnabled()
+        // Displays may have come or gone while off, when arranging only numbers the Spaces. Already on, they are
+        // arranged, and arranging blocks the main thread.
+        if on, !wasOn, coordinator != nil { numbers.arrange() }
         return on ? "" : recovery.restore()
     }
 
@@ -96,7 +106,10 @@ final class AppState {
         case .success(let config):
             self.config = config
             configError = nil
-            hotkeys.load(modes: config.modes)
+            // Invalidate before mode hooks or layout/Space updates can pump the run loop.
+            // At launch, the swipe tap starts only after the coordinator knows its windows.
+            if coordinator != nil { swipeFocus.update(config: config.swipe) }
+            hotkeys.load(modes: config.modes, sides: config.modifiers)
             // At launch the app arranges the workspaces itself, once the coordinator has started.
             if let coordinator {
                 coordinator.update(config: config)
@@ -115,6 +128,8 @@ final class AppState {
     /// Hands `enabled` to the parts that keep their own copy. The activation follower and hover focus read it
     /// when they decide.
     private func propagateEnabled() {
+        // Invalidate swipe actions before coordinator enable/restore paths can reenter the run loop.
+        swipeFocus.setEnabled(enabled)
         hotkeys.enabled = enabled
         coordinator?.enabled = enabled
     }

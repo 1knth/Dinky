@@ -11,12 +11,16 @@ SIGN_FLAGS="${SIGN_FLAGS:-}"  # release packaging adds --options runtime --times
 CONFIG=release
 [[ "${1:-}" == "--debug" ]] && CONFIG=debug
 
-swift build -c "$CONFIG"
+BUILD_FLAGS=(-c "$CONFIG" --jobs 4)
+if [[ "$CONFIG" == release && "${UNIVERSAL:-1}" == 1 ]]; then
+  BUILD_FLAGS+=(--arch arm64 --arch x86_64)
+fi
+swift build "${BUILD_FLAGS[@]}"
 
 APP=build/dinky.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
-cp "$(swift build -c "$CONFIG" --show-bin-path)/dinky" "$APP/Contents/MacOS/dinky"
+cp "$(swift build "${BUILD_FLAGS[@]}" --show-bin-path)/dinky" "$APP/Contents/MacOS/dinky"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 plutil -replace CFBundleShortVersionString -string "$VERSION" "$APP/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "$BUILD" "$APP/Contents/Info.plist"
@@ -26,9 +30,13 @@ ICON_OUT="$(mktemp -d)"
 xcrun actool "$PWD/Resources/Dinky.icon" --compile "$ICON_OUT" --platform macosx --minimum-deployment-target 15.0 \
   --app-icon Dinky --include-all-app-icons --output-partial-info-plist "$ICON_OUT/partial.plist" >/dev/null
 mkdir -p "$APP/Contents/Resources"
-cp "$ICON_OUT/Assets.car" "$ICON_OUT/Dinky.icns" "$APP/Contents/Resources/"
-plutil -replace CFBundleIconFile -string Dinky "$APP/Contents/Info.plist"
-plutil -replace CFBundleIconName -string Dinky "$APP/Contents/Info.plist"
+if [[ -f "$ICON_OUT/Assets.car" && -f "$ICON_OUT/Dinky.icns" ]]; then
+  cp "$ICON_OUT/Assets.car" "$ICON_OUT/Dinky.icns" "$APP/Contents/Resources/"
+  plutil -replace CFBundleIconFile -string Dinky "$APP/Contents/Info.plist"
+  plutil -replace CFBundleIconName -string Dinky "$APP/Contents/Info.plist"
+else
+  echo 'actool did not compile Resources/Dinky.icon; building without compiled icons' >&2
+fi
 rm -rf "$ICON_OUT"
 
 # Sparkle.framework from the resolved SwiftPM artifact; the linker rpath finds it here.
@@ -36,6 +44,10 @@ SPARKLE_SRC="$(find .build/artifacts -maxdepth 6 -path '*macos-arm64_x86_64/Spar
 [[ -n "$SPARKLE_SRC" ]] || { echo 'Sparkle.framework not found in .build/artifacts' >&2; exit 1; }
 mkdir -p "$APP/Contents/Frameworks"
 ditto "$SPARKLE_SRC" "$APP/Contents/Frameworks/Sparkle.framework"
+
+if [[ "$CONFIG" == release && "${UNIVERSAL:-1}" == 1 ]]; then
+  scripts/check-universal.sh "$APP"
+fi
 
 # Sign inside out: Sparkle's helpers, the framework, then the app.
 sign() { codesign --force $SIGN_FLAGS --sign "$IDENTITY" "$1"; }

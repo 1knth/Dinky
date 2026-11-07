@@ -16,7 +16,9 @@ struct WindowInfo {
     let frame: CGRect
 }
 
-/// Normal windows on any Space, front to back, filtered like the spike's `ls`. dinky's own (borders) are left out.
+/// Normal windows on any Space, front to back, filtered like the spike's `ls`. dinky's own (borders) are left out,
+/// and so are windows their app has ordered out, such as a settings window closed with Cmd-W that the app keeps
+/// around hidden: WindowServer still lists those, on the Space they were last shown on.
 func windowList() -> [WindowInfo] {
     let info = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []
     return info.compactMap { w in
@@ -29,7 +31,8 @@ func windowList() -> [WindowInfo] {
             frame: CGRect(x: bounds["X"] ?? 0, y: bounds["Y"] ?? 0, width: bounds["Width"] ?? 0, height: bounds["Height"] ?? 0))
         guard w[kCGWindowLayer as String] as? Int == 0, (w[kCGWindowAlpha as String] as? Double ?? 0) > 0,
               window.app != "Dock", window.app != "WindowServer", window.pid != getpid(),
-              !window.title.isEmpty || (window.frame.width > 40 && window.frame.height > 40) else { return nil }
+              !window.title.isEmpty || (window.frame.width > 40 && window.frame.height > 40),
+              dinky_window_info(window.id).isOrderedIn else { return nil }
         return window
     }
 }
@@ -80,6 +83,7 @@ func listWindows(_ query: WindowQuery) -> Reply {
         var values = now.monitorValues(i).merging(n.map { now.workspaceValues($0, space: sid, on: display) } ?? [:]) { a, _ in a }
         values.merge([
             "window-id": "\(window.id)", "window-title": window.title,
+            "window-identifier": coordinator?.windowIdentifiers[window.id] ?? "",
             "window-layout": layout, "window-parent-container-layout": layout,
             "window-is-floating": "\(layout == "floating")", "window-is-fullscreen": "\(layout == "fullscreen")",
             "app-name": app?.localizedName ?? window.app, "app-bundle-id": app?.bundleIdentifier ?? "",
@@ -144,6 +148,7 @@ private struct QueryState {
     func workspaceValues(_ n: Int, space: UInt64, on display: Display) -> [String: String] {
         let visible = space == display.currentSpaceID
         return ["workspace": "\(n)", "workspace-is-visible": "\(visible)",
-                "workspace-is-focused": "\(visible && display.uuid == focused?.uuid)"]
+                "workspace-is-focused": "\(visible && display.uuid == focused?.uuid)",
+                "workspace-layout": AppState.shared.coordinator?.layoutName(ofWorkspace: space) ?? ""]
     }
 }

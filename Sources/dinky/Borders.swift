@@ -15,20 +15,37 @@ final class BorderManager {
     private var borders: [UInt32: BorderWindow] = [:]
     private var focusedID: UInt32 = 0
     private var visibleSpaces: Set<UInt64> = []
-    /// What the next flush does: check focus, place every border, or place the borders of these windows.
-    private var pending = (refocus: false, all: false, ids: Set<UInt32>())
+    /// What the next flush does: check focus, place every border, or place the borders of these windows and move
+    /// those of windows that only moved.
+    private var pending = (refocus: false, all: false, ids: Set<UInt32>(), moved: Set<UInt32>())
     private var flushScheduled = false
+    /// Whether a delayed focus check is on its way: a burst of activations and reorders needs only one.
+    private var refocusScheduled = false
     /// Whether dinky is animating the window, when its border only follows moves: redrawing it at every
     /// size of a resize costs more than a frame.
     private let isAnimating: (UInt32) -> Bool
 
-    init(config: Borders, model: WindowModel, isAnimating: @escaping (UInt32) -> Bool) {
+    init(config: Borders, model: WindowModel, displays: [Display], isAnimating: @escaping (UInt32) -> Bool) {
         self.config = config
         self.model = model
         self.isAnimating = isAnimating
-        refreshSpaces()
+        visibleSpaces = Self.visibleSpaces(on: displays)
         focusedID = dinky_border_focused_window()
         syncAll()
+    }
+
+    /// The display model changed. It also hears of Space changes WindowServer sends no event for (a swipe posted
+    /// by another process, caught by its poll or an NSWorkspace notification), so borders follow it rather than
+    /// the raw events, which would leave them drawn for the Space just left.
+    func spacesChanged(_ displays: [Display]) {
+        let fresh = Self.visibleSpaces(on: displays)
+        guard fresh != visibleSpaces else { return }
+        visibleSpaces = fresh
+        pending.refocus = true
+        pending.all = true
+        scheduleFlush()
+        // With no front-app event to follow, the arriving Space's front window may still be settling.
+        scheduleRefocus()
     }
 
     func update(config: Borders) {
@@ -43,17 +60,16 @@ final class BorderManager {
     func handle(_ event: WindowEvent) {
         switch event.kind {
         case .spaceChange, .spaceCreated, .spaceDestroyed:
-            refreshSpaces()
             pending.refocus = true
             pending.all = true
         case .frontApp:
             pending.refocus = true
             // The new app's front window can settle a few ms after the app (JankyBorders waits 20 ms).
-            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(20)) { [weak self] in self?.refocus() }
+            scheduleRefocus()
         case .windowReorder:
             pending.refocus = true
             // A click between one app's windows can report the previous one in front for a few ms.
-            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(20)) { [weak self] in self?.refocus() }
+            scheduleRefocus()
         case .windowUpdate, .windowCreate, .windowDestroy, .windowTitle:
             pending.refocus = true
         default:
@@ -69,9 +85,13 @@ final class BorderManager {
                 // border below it: an app's activation, or the accordion raising its other windows, buries the
                 // focused border under the windows raised after it. So any reorder places every border again.
                 pending.all = true
+            } else if event.kind == .windowMove {
+                // A window being dragged or animated moves every frame, and its border only needs moving along,
+                // once for all the moves of one turn.
+                pending.moved.insert(window.id)
             } else {
-                // A window being animated or dragged sends a move and a resize every frame, and placing its
-                // border is a WindowServer round trip, so the events of one turn share one placement.
+                // A window being animated or resized sends a resize every frame, and placing its border is a
+                // WindowServer round trip, so the events of one turn share one placement.
                 pending.ids.insert(window.id)
             }
         }
@@ -84,13 +104,30 @@ final class BorderManager {
         DispatchQueue.main.async { [weak self] in self?.flush() }
     }
 
+    private func scheduleRefocus() {
+        guard !refocusScheduled else { return }
+        refocusScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(20)) { [weak self] in
+            self?.refocusScheduled = false
+            self?.refocus()
+        }
+    }
+
     /// Does what the events since the last flush asked for: focus first, then the borders.
     private func flush() {
         let work = pending
-        pending = (refocus: false, all: false, ids: [])
+        pending = (refocus: false, all: false, ids: [], moved: [])
         flushScheduled = false
         if work.refocus { refocus() }
-        if work.all { syncAll() } else { sync(work.ids) }
+        if work.all { syncAll() } else { sync(work.ids); follow(work.moved.subtracting(work.ids)) }
+    }
+
+    /// Borders of windows that only moved follow them. One that needs more than a move is placed in full.
+    private func follow(_ ids: Set<UInt32>) {
+        for id in ids {
+            guard let window = model.windows[id] else { continue }
+            if borders[id]?.follow(window) != true { sync(window) }
+        }
     }
 
     /// Windows that finished animating: their borders catch up with any size they skipped.
@@ -136,10 +173,7 @@ final class BorderManager {
     }
 
     // The current Space of every display, full-screen Spaces left out.
-    private func refreshSpaces() {
-        visibleSpaces = Set(dinky_displays().compactMap { display in
-            let current = display.spaces.first { $0.spaceID == display.currentSpaceID }
-            return current?.isFullscreen == true ? nil : display.currentSpaceID
-        })
+    private static func visibleSpaces(on displays: [Display]) -> Set<UInt64> {
+        Set(displays.compactMap { $0.userSpaces.contains($0.currentSpaceID) ? $0.currentSpaceID : nil })
     }
 }

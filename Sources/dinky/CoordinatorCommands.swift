@@ -1,3 +1,5 @@
+import DinkyCommands
+import DinkyConfig
 import DinkyLayout
 
 // What commands ask of the coordinator: tree commands on the focused window's Space, floating, and
@@ -11,14 +13,56 @@ extension Coordinator {
         workspaces[display.currentSpaceID]
     }
 
+    /// A queued swipe must still refer to the same focused tile in the same Space, not follow a moved window.
+    func swipeTarget(on space: UInt64, from id: WindowID, direction: Direction) -> WindowID? {
+        guard enabled, placements[id]?.space == space, let workspace = workspaces[space],
+              workspace.focused == id, let target = workspace.swipeTarget(direction),
+              placements[target]?.space == space else { return nil }
+        return target
+    }
+
     /// The container holding a tiled window.
     func container(of id: WindowID) -> Container? {
         placements[id]?.space.flatMap { workspaces[$0]?.container(of: id) }
     }
 
-    /// The axis the container holding a tiled window runs along now, `auto` resolved.
-    func containerAxis(of id: WindowID) -> Orientation? {
-        placements[id]?.space.flatMap { workspaces[$0]?.containerAxis(of: id) }
+    /// Whether the window shows whole: false only for a column scrolled partly or wholly out of view.
+    func isInView(_ id: WindowID) -> Bool {
+        placements[id]?.space.flatMap { workspaces[$0]?.isInView(id) } ?? true
+    }
+
+    /// The layout of a tiled window's workspace.
+    func tilingAlgorithm(of id: WindowID) -> TilingAlgorithm? {
+        placements[id]?.space.flatMap { workspaces[$0]?.algorithm }
+    }
+
+    /// Switches a tiled window's workspace to the scrolling strip, the master layout, or its tree: the one its
+    /// config gives it, or tiles when the config gives scrolling or master. The choice holds until switched again.
+    func switchLayout(to name: WorkspaceLayoutName, for id: WindowID) {
+        guard let key = placements[id]?.space else { return }
+        let configured = settings(for: key).algorithm
+        let new: TilingAlgorithm = switch name {
+        case .scrolling: .scrolling
+        case .master: .master
+        case .dwindle: switch configured {
+            case .scrolling, .master: .dwindle(.tiles)
+            case .dwindle, .fixed: configured
+            }
+        }
+        edit(key) {
+            // Focused first: switching to master makes the focused window the master, and this is the window the
+            // command is for, which a rule run for a window that is no longer focused would otherwise miss.
+            $0.focus(id)
+            $0.chosenAlgorithm = new == configured ? nil : new
+            $0.setAlgorithm(new)
+        }
+        flush()
+    }
+
+    /// The container `layout` commands change for a tiled window, and the axis it runs along now: see
+    /// `Workspace.layoutContainer(of:)`.
+    func layoutContainer(of id: WindowID) -> (container: Container, axis: Orientation)? {
+        placements[id]?.space.flatMap { workspaces[$0]?.layoutContainer(of: id) }
     }
 
     /// AeroSpace's name for how a window is laid out: `h_tiles`, `v_tiles`, `h_accordion` or `v_accordion`
@@ -29,6 +73,14 @@ extension Coordinator {
               let container = workspace.container(of: id), let axis = workspace.containerAxis(of: id) else { return "floating" }
         if workspace.fullscreen == id { return "fullscreen" }
         return (axis == .horizontal ? "h_" : "v_") + (container.mode == .accordion ? "accordion" : "tiles")
+    }
+
+    /// The layout of the workspace on a Space, for `%{workspace-layout}`: `dwindle`, `fixed`, `master` or
+    /// `scrolling`. Nil for a Space dinky has no tree for, such as a native full-screen one.
+    func layoutName(ofWorkspace space: UInt64) -> String? {
+        guard let algorithm = workspaces[space]?.algorithm else { return nil }
+        if case .fixed = algorithm { return "fixed" }
+        return WorkspaceLayoutName.describing(algorithm).rawValue
     }
 
     /// Runs a command on the tree of a window (the focused one by default), focused in that tree, and applies

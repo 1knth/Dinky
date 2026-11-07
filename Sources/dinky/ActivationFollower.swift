@@ -5,7 +5,8 @@ import DinkyPrivate
 // "switch to a Space with open windows" setting is off. Only activations the user asked for are followed.
 // macOS also activates apps on its own, and chasing those throws the user off the Space they are on:
 // - Arriving on a Space activates whatever is there (Finder on an empty one). The first activation within
-//   `arrivalWindow` of a Space change is that one.
+//   `arrivalWindow` of a Space change, counted from when the display model sees it land or dinky posts its own,
+//   is that one.
 // - When the active app quits, hides or loses its last window on the current Space, macOS activates another
 //   app. An activation within `goneWindow` of the previous app going away is that one.
 // - Opening a document activates the app before its new window exists. An app with no window on the
@@ -46,9 +47,10 @@ private func noteCurrentSpace() {
 }
 
 // Tells the activation follower that this Space change, or this activation on the current Space, is
-// dinky's own, so the activation it causes is not followed.
-func noteOwnSwitch(to target: UInt64, on uuid: String) {
-    lastSeenSpaceIDs[uuid] = target
+// dinky's own, so the activation it causes is not followed. The Space it lands on is left for
+// `noteCurrentSpace` to see: a switch can take longer than `arrivalWindow` to land (350-700 ms on an Intel Mac
+// before macOS 27), and macOS's arrival activation comes after the landing, so the window has to start there.
+func noteOwnSwitch() {
     spaceChanged()
 }
 
@@ -73,7 +75,9 @@ func installActivationFollower() {
         activePID = app.processIdentifier
         activations += 1
         let name = app.localizedName ?? "?"
-        guard AppState.shared.enabled, AppState.shared.config.followAppActivation else { return }
+        let follow = AppState.shared.config.followAppActivation
+        guard AppState.shared.enabled, follow.enabled else { return }
+        guard follow.follows(bundleID: app.bundleIdentifier) else { return log("activate \(name): not followed, excluded by config") }
         guard uptime() >= pausedUntil else { return log("activate \(name): not followed, following is paused") }
         guard !isArrivalActivation() else { return log("activate \(name): not followed, macOS activated it on arrival") }
         activated(app.processIdentifier, name: name, previous: previous)
@@ -189,10 +193,10 @@ private func follow(_ pid: pid_t, name: String) {
     noteFollow(text)
 }
 
-// macOS activates an app on every Space a swipe passes and on the one it lands on, and the arrival rule takes the
-// first of those for its own. One of them can leave another app in front of the one the user chose: one whose window
-// is on top there, or one picked on a Space passed on the way that also has a window here. Focus the window once
-// the display is on its Space.
+// macOS activates an app on the Space a swipe lands on, and on any Space a retargeted switch stopped on, and the
+// arrival rule takes the first of those for its own. One of them can leave another app in front of the one the user
+// chose: one whose window is on top there, or one picked on a Space passed on the way that also has a window here.
+// Focus the window once the display is on its Space.
 private func bringForward(_ window: UInt32, of pid: pid_t, name: String) {
     guard NSWorkspace.shared.frontmostApplication?.processIdentifier != pid || frontWindowID() != window else { return }
     log("activate \(name): brought its window forward after the switch")

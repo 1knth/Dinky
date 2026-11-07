@@ -6,26 +6,24 @@ import DinkyPrivate
 // where `[workspace-to-display]` puts them, else on the main display. `arrange()` makes the Spaces match: it
 // runs `WorkspacePlan`'s steps (create a Space, move a Space's windows, remove an empty Space) until there are
 // none left. It runs at launch, on config reload, and a moment after displays or Spaces come and go. Between
-// runs a workspace stays on its Space by ID, wherever macOS moves that Space.
+// runs a workspace stays on its Space by ID, wherever macOS moves that Space, unless `follow-space-order` is on:
+// then reordering a display's Spaces renumbers its workspaces to match, and windows stay put.
 // A display that goes away has macOS pour the windows of its Spaces onto another display's first Space, which
 // is workspace 1's. So the workspace of every window is noted while the displays are settled, and once the
-// Spaces are arranged after a display change, windows found off their workspace go back to it. Main thread only.
-final class WorkspaceNumbers {
-    /// Workspace number to Space.
-    private(set) var binding: [Int: UInt64] = [:]
-    private var observers: [() -> Void] = []
+// Spaces are arranged after a display change, windows found off their workspace go back to it, unless dinky
+// was disabled at the time (`DisplacedWindows`). Main thread only.
+final class WorkspaceNumbers: WorkspaceNumbering {
+    /// Called at the end of every arrangement, once the coordinator has re-read the windows.
+    var onArranged: (() -> Void)?
     private var pending: DispatchWorkItem?
     private var arranging = false
     /// Spaces this removed, whose `spaceDestroyed` events are not news.
     private var removed: Set<UInt64> = []
-    /// The workspace each window was on while the displays were settled. See `noteHomes()`.
-    private var homes: [UInt32: Int] = [:]
-    /// The last note of homes, kept only if the displays are still the same at the next one.
-    private var pendingHomes: [UInt32: Int]?
     /// The displays as the last display change left them.
     private var knownDisplays: Set<String> = []
-    /// Set by a display coming or going, until an arrangement completes and windows are back on their workspaces.
-    private var displaced = false
+    /// Whether windows a display change moved go back after the next arrangement, and only then: returning
+    /// them after a later run, such as a config reload long after, would undo whatever the user moved since.
+    private var displaced = DisplacedWindows()
 
     var count: Int { AppState.shared.config.workspaces }
 
@@ -38,26 +36,24 @@ final class WorkspaceNumbers {
     /// "3", or "" off the numbered workspaces, as hooks and logs print it.
     func label(of space: UInt64) -> String { number(of: space).map { "\($0)" } ?? "" }
 
-    /// Calls `handler` whenever the numbering changes.
-    func observe(_ handler: @escaping () -> Void) { observers.append(handler) }
-
     /// Starts following display and Space changes. Call once, after the first `arrange()`.
     func start() {
         let model = AppState.shared.displays
         knownDisplays = Set(model.displays.map(\.uuid))
         var main = model.displays.first(where: \.isMain)?.uuid
-        // A display coming or going, or another becoming main, moves workspaces.
+        // A display coming or going, or another becoming main, moves workspaces. The same displays may have had
+        // their Spaces reordered.
         model.observe { [weak self] model in
             guard let self else { return }
             let now = Set(model.displays.map(\.uuid))
             let nowMain = model.displays.first(where: \.isMain)?.uuid
-            guard now != knownDisplays || nowMain != main else { return }
+            guard now != knownDisplays || nowMain != main else { return followSpaceOrder(model) }
             let (connected, disconnected) = (now.subtracting(knownDisplays), knownDisplays.subtracting(now))
             (knownDisplays, main) = (now, nowMain)
             if !connected.isEmpty { print("displays: connected \(connected.sorted())") }
             if !disconnected.isEmpty { print("displays: disconnected \(disconnected.sorted())") }
             fflush(stdout)
-            if !connected.isEmpty || !disconnected.isEmpty { displaced = true }
+            if !connected.isEmpty || !disconnected.isEmpty { displaced.displaysChanged() }
             arrangeSoon()
         }
         Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.noteHomes() }
@@ -78,16 +74,31 @@ final class WorkspaceNumbers {
     }
 
     /// Runs the plan's steps until the Spaces match the config. Blocks the main thread while it works; each step
-    /// waits for WindowServer to show its result, normally within a poll or two.
+    /// waits for WindowServer to show its result, normally within a poll or two. While dinky is disabled it only
+    /// numbers the Spaces as they are, leaving Spaces and windows alone; enabling arranges.
     func arrange() {
+        guard AppState.shared.enabled else {
+            // Windows stay where macOS put them, and homes are noted again from here.
+            if displaced.arranged(enabled: false, completed: false) == .leaveThem {
+                print("workspaces: windows a display change moved while dinky was disabled stay where they are")
+            }
+            return numberInPlace()
+        }
         guard !arranging else { return }
         // A swipe in flight would land on a Space this may remove.
         guard !SpaceSwitcher.shared.switching else { return arrangeSoon(after: 0.3) }
         arranging = true
         defer { arranging = false }
+        withUpdates { arrangeSpaces() }
+        fflush(stdout)
+        onArranged?()
+    }
+
+    /// Every planner action may refresh displays; the caller's publication scope covers all of them,
+    /// recovery, and the coordinator's final read, including incomplete/action-failure exits.
+    private func arrangeSpaces() {
         let model = AppState.shared.displays
         let plan = WorkspacePlan(AppState.shared.config)
-        let start = binding
         // The plan forgets a workspace whose Space is not listed. One that is only between displays, listed by
         // WindowServer while CoreGraphics already calls its display offline, gets a moment to reappear.
         func unlisted() -> Bool {
@@ -95,12 +106,11 @@ final class WorkspaceNumbers {
             return !Set(binding.values).isSubset(of: model.displays.flatMap(\.userSpaces))
         }
         if unlisted() { _ = waitUntil(2) { !unlisted() } }
+        // Following the Space order, Spaces reordered since the last run are renumbered rather than put back.
+        if AppState.shared.config.followSpaceOrder { renumber(plan, on: planDisplays()) }
         var completed = false
         for _ in 0..<50 {
-            model.reconcile()
-            let displays = model.displays.map {
-                PlanDisplay(uuid: $0.uuid, monitor: model.monitor($0), spaces: $0.userSpaces, current: $0.currentSpaceID)
-            }
+            let displays = planDisplays()
             guard !displays.isEmpty else { break }
             let occupied = occupiedSpaces(among: displays.flatMap(\.spaces))
             let before = binding
@@ -117,17 +127,60 @@ final class WorkspaceNumbers {
                 break
             }
         }
-        if displaced, completed {
-            returnDisplaced()
-            displaced = false
+        switch displaced.arranged(enabled: true, completed: completed) {
+        case .returnThem: returnDisplaced()
+        case .leaveThem: print("workspaces: windows a display change moved off their workspace stay where they are")
+        case .nothing: break
         }
-        // Observers hear the result once, not every step on the way.
-        if binding != start {
-            print("workspaces: " + binding.keys.sorted().map { "\($0)=\(binding[$0]!)" }.joined(separator: " "))
-            observers.forEach { $0() }
+        AppState.shared.coordinator?.reconcile()
+    }
+
+    /// Numbers the Spaces as they stand, taking one plan step without carrying it out, so `workspace <n>`, the
+    /// status item and hooks have a numbering while disabled: after a display change the old binding names Spaces
+    /// that are gone, and started disabled there is none. A workspace the step would move stays on the Space its
+    /// windows are on; one it would create stays unbound until enabling creates it.
+    private func numberInPlace() {
+        withUpdates {
+            let displays = planDisplays()
+            let plan = WorkspacePlan(AppState.shared.config)
+            if AppState.shared.config.followSpaceOrder { renumber(plan, on: displays) }
+            let step = plan.step(displays, binding: binding, occupied: occupiedSpaces(among: displays.flatMap(\.spaces)))
+            binding = step.binding
+            if case .move(let from, let to) = step.action, let n = binding.first(where: { $0.value == to })?.key {
+                binding[n] = from
+            }
         }
         fflush(stdout)
-        AppState.shared.coordinator?.reconcile()
+        onArranged?()
+    }
+
+    /// With `follow-space-order`, renumbers the workspaces to the order their Spaces now have, after a drag in
+    /// Mission Control or macOS rearranging them. Only the numbers change; windows stay on their Spaces.
+    private func followSpaceOrder(_ model: DisplayModel) {
+        guard AppState.shared.config.followSpaceOrder, !arranging else { return }
+        withUpdates {
+            let start = binding
+            renumber(WorkspacePlan(AppState.shared.config), on: planDisplays(model))
+            guard binding != start else { return }
+            print("workspaces: renumbered to follow the Space order")
+            // Layout settings go by workspace number, so each Space's are resolved again.
+            if AppState.shared.enabled { AppState.shared.coordinator?.reconcile() }
+        }
+        fflush(stdout)
+    }
+
+    /// The displays as the plan sees them, read afresh.
+    private func planDisplays() -> [PlanDisplay] {
+        let model = AppState.shared.displays
+        model.reconcile()
+        return planDisplays(model)
+    }
+
+    /// The displays as the model last read them.
+    private func planDisplays(_ model: DisplayModel) -> [PlanDisplay] {
+        model.displays.map {
+            PlanDisplay(uuid: $0.uuid, monitor: model.monitor($0), spaces: $0.userSpaces, current: $0.currentSpaceID)
+        }
     }
 
     /// The displays connected now, as WindowServer lists them. The display model hears of a change a moment
@@ -139,7 +192,7 @@ final class WorkspaceNumbers {
     /// Notes which workspace each window is on, once a second. A note is kept only when the displays are the
     /// same a second later, so windows macOS is pouring off a display that is going away are never noted there.
     private func noteHomes() {
-        guard !displaced, !arranging, onlineDisplays == knownDisplays, let model = AppState.shared.coordinator?.model else {
+        guard !displaced.pending, !arranging, onlineDisplays == knownDisplays, let model = AppState.shared.coordinator?.model else {
             pendingHomes = nil
             return
         }

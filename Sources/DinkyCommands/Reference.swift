@@ -40,15 +40,25 @@ extension Command {
         Doc(syntax: "layout <tiles|accordion|horizontal|vertical|auto|h_tiles|v_tiles|h_accordion|v_accordion|floating|tiling>...",
             description: "Set the layout of the focused window's container, or float or tile the window. "
                 + "tiles and accordion set the mode, horizontal, vertical and auto (follow the container's longer side) "
-                + "the orientation, h_accordion and the like both. With several, apply the first that does not describe "
-                + "the window now, so 'layout floating tiling' and 'layout horizontal vertical' toggle. "
+                + "the orientation, h_accordion and the like both. In a master layout the container is the stack, "
+                + "in a scrolling layout the window's column. "
+                + "With several, apply the one after the last that describes the window now, so 'layout floating tiling' "
+                + "and 'layout tiles accordion' toggle. "
                 + "An auto container counts as the orientation it follows now."),
+        Doc(syntax: "workspace-layout <dwindle|master|scrolling>...",
+            description: "Switch the focused window's workspace to its tree (dwindle, as its config gives it), "
+                + "the master layout with the focused window as the master, or the scrolling layout. "
+                + "The switch holds until the next. With several, apply the one after the one the workspace has now, "
+                + "so 'workspace-layout dwindle master' toggles and 'workspace-layout dwindle master scrolling' cycles."),
         Doc(syntax: "fullscreen",
             description: "Toggle the focused window filling the workspace. The tree is kept."),
         Doc(syntax: "flatten-workspace-tree",
-            description: "Put every window on the workspace back into its configured layout, undoing tree edits."),
+            description: "Put every window on the workspace back into its layout, in order, undoing tree edits. A scrolling workspace keeps its column widths."),
         Doc(syntax: "balance-sizes",
             description: "Give every window on the focused workspace an equal share of its container."),
+        Doc(syntax: "swap-with-master",
+            description: "In a master layout, swap the focused window with the master, or the master with the top of the stack. "
+                + "Both keep their tiles and the focus stays with the window."),
         Doc(syntax: "retile",
             description: "Re-read every window and re-apply the layout of every workspace on screen."),
         Doc(syntax: "clear-minimum-sizes",

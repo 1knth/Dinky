@@ -10,10 +10,18 @@ extension Config {
 
     start-at-login = true
     workspaces = 5                  # across all displays, one native Space each
-    default-layout = 'tiles'        # tiles (dwindle) | dwindle | accordion | fixed
+    follow-space-order = false      # true renumbers workspaces when you reorder Spaces in Mission Control
+    default-layout = 'tiles'        # tiles (dwindle) | dwindle | accordion | fixed | scrolling | master
     default-tiling = true           # false leaves workspaces untiled unless overridden
     follow-app-activation = true    # Cmd-Tab and Dock clicks switch Spaces the fast way
     float-windows-without-fullscreen = true   # progress windows, About, Calculator and the like float
+    fullscreen-width = 1.0          # share of the width a fullscreen window, or a window alone, takes, centred
+    # lone-window-width = 0.75      # lone windows only; omitted uses the resolved fullscreen-width
+
+    # Example: follow every app but one. Replaces the follow-app-activation line above.
+    # [follow-app-activation]
+    # enabled = true
+    # exclude-apps = ['com.synology.SynologyDrive']   # its menu bar popover counts as a window
 
     # Example: only tile workspace 2 in a fixed 2x3 template.
     # Empty cells stay empty; a seventh window adds a column by default.
@@ -24,10 +32,19 @@ extension Config {
     # columns = 2
     # rows = 3
     # expand = 'columns'           # columns | rows | accordion (overflow in last cell)
+    # [workspace.2.display.built-in]   # its settings while on the laptop screen
+    # layout = 'accordion'
 
     [accordion]
-    padding = 30                    # points the neighbours peek out by
+    padding = 30                    # maximum points the neighbours peek out by
     orientation = 'auto'            # auto: run along the container's longer side | keep
+
+    [scrolling]
+    column-width = 0.49             # a new column's share of the display; a lone column fills it
+
+    [master]
+    size = 0.6                      # the master's share of the display beside the stack; alone it fills it
+    side = 'left'                   # left | right | center: the master's side
 
     [gaps]
     inner = 8                       # or { horizontal = 8, vertical = 8 }
@@ -41,6 +58,9 @@ extension Config {
     # Overrides for one display.
     # [display.main]
     # gaps.outer.top = 44
+    # [display.'DELL U3421WE']
+    # fullscreen-width = 0.55       # on an ultrawide, a fullscreen or lone window takes half the width
+    # lone-window-width = 0.75      # lone windows only; omitted uses the resolved fullscreen-width
 
     [borders]
     enabled = true
@@ -55,20 +75,37 @@ extension Config {
     delay-ms = 100                  # how long the pointer rests on a window before it takes focus
     accordion-edges = true          # resting on a peeking accordion edge focuses that window
 
+    [swipe]
+    enabled = false                 # the Spaces swipe focuses the next window of a tiled workspace first
+    space-switch = 'instant'        # instant (focus, then switch past the edge) | native (macOS also acts); native on macOS 27+
+    vertical = false                # up and down too; always native, so macOS may also open an overview
+
     [animations]
     enabled = true                  # windows glide to their tiles; off while Reduce Motion is on
     duration-ms = 150               # roughly how long a window takes to arrive
 
     [drag]
     placeholders = true             # outline where a dragged tile came from and the tile it will swap with
+    split-trigger = 'off'           # off | hold | alt | ctrl | cmd | shift: what makes a drop split the tile instead of swapping
+    split-delay-ms = 500            # with split-trigger = 'hold', how long the pointer rests on the tile first
 
-    # dinky commands run on events. exec-and-forget gets $DINKY_WORKSPACE, $DINKY_PREV_WORKSPACE, $DINKY_DISPLAY,
-    # and $DINKY_MODE, $DINKY_PREV_MODE in mode-changed.
+    # Which key of each pair bindings answer to: both | left | right. With alt = 'left',
+    # right Option still types special characters.
+    [modifiers]
+    alt = 'both'
+    ctrl = 'both'
+    cmd = 'both'
+    shift = 'both'
+
+    # dinky commands run on events. exec-and-forget gets $DINKY_WORKSPACE, $DINKY_PREV_WORKSPACE and $DINKY_DISPLAY
+    # in the workspace hooks, $DINKY_MODE, $DINKY_PREV_MODE in mode-changed, and $DINKY_DISPLAYS,
+    # $DINKY_PREV_DISPLAYS (how many displays) in display-changed.
     # [hooks]
     # startup = ['exec-and-forget brew services restart sketchybar']
     # workspace-changed = ['exec-and-forget sketchybar --trigger workspace_change']
     # focus-changed = []
     # mode-changed = []
+    # display-changed = []
 
     # Every rule whose conditions all match a new window runs, in order.
     [[rules]]

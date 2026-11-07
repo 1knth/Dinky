@@ -1,5 +1,5 @@
 // Gaps in points, the `[display.<pattern>]` tables that override them for one display, and the display
-// patterns those tables and `[workspace-to-display]` use.
+// patterns those tables, `[workspace.N.display.<pattern>]` and `[workspace-to-display]` use.
 
 /// The gap between side-by-side windows (`horizontal`) and between stacked ones (`vertical`).
 public struct Inner: Equatable {
@@ -106,17 +106,28 @@ public enum MonitorPattern: Equatable {
         case .name(let text): monitor.name.localizedCaseInsensitiveContains(text)
         }
     }
+
+    /// Name patterns beat `main` and `secondary`, longer names beat shorter.
+    var specificity: Int {
+        if case .name(let text) = self { text.count } else { -1 }
+    }
 }
 
 /// One `[display.<pattern>]` table: settings that replace the general ones on the displays the pattern matches.
 public struct DisplayOverride: Equatable {
     public var pattern: MonitorPattern
     public var gaps = GapsPatch()
+    /// `fullscreen-width` on these displays, nil for the top-level value.
+    public var fullscreenWidth: Double?
+    /// A lone window's share on these displays, nil to continue the cascade.
+    public var loneWindowWidth: Double?
 
     init(_ pattern: String, _ t: Table) throws {
         guard !pattern.isEmpty else { throw ConfigError(path: t.path, "a display pattern can't be empty") }
         self.pattern = MonitorPattern(pattern)
         gaps = try t.table("gaps").map(GapsPatch.init) ?? gaps
+        fullscreenWidth = try t.windowWidth("fullscreen-width")
+        loneWindowWidth = try t.windowWidth("lone-window-width")
         if try t.int("workspaces") != nil {
             throw ConfigError(path: t.path("workspaces"),
                               "workspaces are numbered across displays now; put one on a display with [workspace-to-display]")
@@ -128,11 +139,8 @@ public struct DisplayOverride: Equatable {
 extension Config {
     /// The display tables matching `monitor`, least specific first: `main` and `secondary`, then name
     /// patterns, shortest first, so applying them in order lets the most specific win.
-    private func overrides(for monitor: Monitor) -> [DisplayOverride] {
-        func rank(_ override: DisplayOverride) -> Int {
-            if case .name(let text) = override.pattern { return text.count } else { return -1 }
-        }
-        return displays.filter { $0.pattern.matches(monitor) }.sorted { rank($0) < rank($1) }
+    func overrides(for monitor: Monitor) -> [DisplayOverride] {
+        displays.filter { $0.pattern.matches(monitor) }.sorted { $0.pattern.specificity < $1.pattern.specificity }
     }
 
     /// The gaps on `monitor`: the general ones, with the overrides of every matching display table applied.

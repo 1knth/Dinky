@@ -20,12 +20,14 @@ $ dinky layout accordion <span class="cursor">█</span></code></pre>
 Latest release: **{{ site.version }}**
 
 dinky tiles the windows on each native Space and switches Spaces in about 70 ms
-instead of half a second. It has an accordion mode, focus borders, a TOML
-config and a `dinky` command line for scripts and bars. Nothing is injected
-into the Dock.
+instead of half a second. It has an accordion mode, a scrolling layout after
+niri and Hyprland, a master layout after Hyprland's, focus borders, a TOML
+config and a `dinky` command line for scripts and bars. Nothing is injected into
+the Dock.
 
-It is not a compositor: macOS still draws every window. No scrolling layouts;
-windows glide to their tiles by being moved there, frame by frame.
+It is not a compositor: macOS still draws every window. Windows glide to their
+tiles by being moved there, frame by frame, and a column scrolled out of view
+hangs off the display edge, since nothing can clip it.
 
 Status: early, in daily use by its author on macOS 27. Expect rough edges.
 
@@ -35,7 +37,8 @@ Status: early, in daily use by its author on macOS 27. Expect rough edges.
 
 ## Requirements
 
-- macOS 15 or later on Apple silicon. Developed and tested on macOS 27.
+- macOS 15 or later on Apple silicon or Intel. Intel Macs support macOS through 26.
+  Developed and used daily on macOS 27.
 - Accessibility permission. The first run asks.
 
 ## Install
@@ -74,20 +77,42 @@ to the signature, so ad-hoc builds lose it on every rebuild.
 dinky writes `~/.config/dinky/dinky.toml`, asks for Accessibility, and offers
 once to turn off "When switching to an application, switch to a Space with
 open windows" (Desktop & Dock > Mission Control). With that off, Cmd-Tab and
-Dock clicks switch Spaces the fast way instead of sliding. Saying no is fine.
+Dock clicks switch Spaces the fast way instead of sliding while dinky is running
+and enabled. Saying no is fine. This is a persistent macOS preference: quitting
+or disabling dinky does not turn it back on. If activating an app with Quicksilver,
+Cmd-Tab or the Dock shows only its menu bar instead of switching to its Space,
+turn the setting back on in System Settings > Desktop & Dock > Mission Control.
 
-The menu bar shows the current workspace. Its menu has every command, each with
-the key bound to it in the current mode. `dinky doctor` checks the config and
-the macOS settings dinky depends on.
+The menu bar shows the current workspace. Its menu has the everyday commands
+(workspaces, focus, move, join, resize, layout, displays and modes), each with
+the key bound to it in the current mode, and lists the bindings it doesn't
+cover under Other Key Bindings. `dinky doctor` checks the config and the macOS
+settings dinky depends on.
+
+Turn off "Automatically rearrange Spaces based on most recent use" in the same
+place, or workspace numbers move around; `dinky doctor` warns while it's on.
 
 Run one tiling window manager at a time. With AeroSpace, Amethyst, yabai or
 KiwiDesk also running, each undoes the other's layouts; dinky shows a `!` in the
 menu bar and says which one to quit.
 
+### Magnet and Rectangle
+
+To snap a window with Magnet or Rectangle, first float it with
+`dinky layout floating`, or disable dinky with `dinky enable off` before snapping.
+dinky keeps tiled windows in their layout, including after another app moves or
+resizes them; a snapping command does not automatically float a window. Snapping
+tools are not included in the warning about other tiling window managers.
+Use `dinky layout tiling` to tile the window again, or `dinky enable on` to resume
+tiling after disabling dinky. For a workspace-filling window managed by dinky,
+use [`dinky fullscreen`](commands.md) instead.
+
 ## Uninstall
 
-Quit dinky, delete the app and `~/.config/dinky`, and remove it from
-Accessibility and Login Items. To get the Cmd-Tab slide back:
+Quit dinky, delete the app, `~/.config/dinky`,
+`~/Library/Application Support/dinky` and `~/Library/Logs/dinky.log`, run
+`defaults delete com.brnbw.dinky`, and remove it from Accessibility and Login
+Items. To get the Cmd-Tab slide back:
 
 ```sh
 defaults write com.apple.dock workspaces-auto-swoosh -bool true && killall Dock
@@ -100,8 +125,11 @@ defaults write com.apple.dock workspaces-auto-swoosh -bool true && killall Dock
 - dinky creates and removes Spaces to keep one per workspace, but leaves a
   leftover Space with windows alone.
 - Apps refuse some sizes (Safari's minimum width, Terminal's grid). dinky lays
-  out around them, but tiles can overlap or leave gaps. It remembers each app's
-  minimum size; Clear Saved Minimum Sizes in the menu forgets them.
+  out around them, but tiles can overlap or leave gaps. A window has a minimum
+  size once it comes back at the same size for two different sizes asked, so
+  the first window of an app may overlap its neighbor until its tile changes
+  size. dinky remembers each app's minimum size; Clear Saved Minimum Sizes in
+  the menu forgets them.
 - macOS cannot focus a window on another Space, so dinky switches first.
 
 ## Credits

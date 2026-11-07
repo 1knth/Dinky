@@ -39,7 +39,8 @@ struct SchemaTests {
             #expect(matches(name), "\(name)")
             #expect(matches("alt-shift-\(name)"), "\(name)")
         }
-        for bad in ["", "alt-", "hyper-a", "alt-hh", "pageUp", "f21", "keypad-", "alt--", "A"] {
+        #expect(matches("hyper-1") && matches("meh-cmd-h"))
+        for bad in ["", "alt-", "super-a", "alt-hh", "pageUp", "f21", "keypad-", "alt--", "A"] {
             #expect(!matches(bad), "\(bad)")
         }
     }
@@ -48,10 +49,16 @@ struct SchemaTests {
     private static let everyKey = """
         start-at-login = false
         workspaces = 4
+        follow-space-order = true
         default-layout = 'accordion'
         default-tiling = true
-        follow-app-activation = false
         float-windows-without-fullscreen = false
+        fullscreen-width = 0.8
+        lone-window-width = 0.75
+
+        [follow-app-activation]
+        enabled = true
+        exclude-apps = ['com.synology.SynologyDrive']
 
         [workspace-to-display]
         1 = 'main'
@@ -63,10 +70,28 @@ struct SchemaTests {
         columns = 2
         rows = 2
         expand = 'rows'
+        fullscreen-width = 0.7
+        lone-window-width = 0.6
+
+        [workspace.2.display.built-in]
+        tiling = true
+        layout = 'fixed'
+        columns = 1
+        rows = 1
+        expand = 'accordion'
+        fullscreen-width = 0.9
+        lone-window-width = 0.8
 
         [accordion]
         padding = 20
         orientation = 'keep'
+
+        [scrolling]
+        column-width = 0.5
+
+        [master]
+        size = 0.55
+        side = 'right'
 
         [gaps]
         inner.horizontal = 4
@@ -77,6 +102,8 @@ struct SchemaTests {
         outer.right = 4
 
         [display.main]
+        fullscreen-width = 0.6
+        lone-window-width = 0.5
         gaps.inner = 2
         gaps.outer.top = 30
         gaps.outer.bottom = 0
@@ -84,6 +111,8 @@ struct SchemaTests {
         gaps.outer.right = 0
 
         [display.secondary]
+        fullscreen-width = 0.5
+        lone-window-width = 0.4
         gaps.inner.horizontal = 1
         gaps.inner.vertical = 1
         gaps.outer = 8
@@ -101,12 +130,25 @@ struct SchemaTests {
         delay-ms = 50
         accordion-edges = false
 
+        [swipe]
+        enabled = true
+        space-switch = 'native'
+        vertical = true
+
         [animations]
         enabled = true
         duration-ms = 100
 
         [drag]
         placeholders = false
+        split-trigger = 'alt'
+        split-delay-ms = 250
+
+        [modifiers]
+        alt = 'left'
+        ctrl = 'right'
+        cmd = 'both'
+        shift = 'both'
 
         [hooks]
         startup = 'exec-and-forget true'
@@ -114,10 +156,14 @@ struct SchemaTests {
         workspace-changed = []
         focus-changed = 'exec-and-forget true'
         mode-changed = 'exec-and-forget true'
+        display-changed = 'exec-and-forget true'
 
         [[rules]]
         app-id = 'com.apple.Safari'
+        app-id-regex = '^com\\.apple\\.'
         app-name = 'safari'
+        window-identifier = '^Settings$'
+        exclude-window-identifier = '^Inspector$'
         title = 'settings'
         kind = 'dialog'
         run = ['layout floating', 'move-window-to-workspace 2']

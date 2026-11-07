@@ -70,12 +70,18 @@ extension Command {
             let layouts = args.compactMap(LayoutName.init(rawValue:))
             guard !none, layouts.count == args.count else { return nil }
             return .layout(layouts)
+        case "workspace-layout":
+            let layouts = args.compactMap(WorkspaceLayoutName.init(rawValue:))
+            guard !none, layouts.count == args.count else { return nil }
+            return .workspaceLayout(layouts)
         case "fullscreen":
             return none ? .fullscreen : nil
         case "flatten-workspace-tree":
             return none ? .flattenWorkspaceTree : nil
         case "balance-sizes":
             return none ? .balanceSizes : nil
+        case "swap-with-master":
+            return none ? .swapWithMaster : nil
         case "retile":
             return none ? .retile : nil
         case "clear-minimum-sizes":
@@ -101,26 +107,31 @@ extension Command {
         }
     }
 
+    /// The quoting rule `words` reads and `line` writes, by Unicode scalar rather than Character: a word starting
+    /// with a combining mark would otherwise make one Character with the quote before it.
+    private static func isSpace(_ c: Unicode.Scalar) -> Bool { c.properties.isWhitespace }
+    private static func isQuote(_ c: Unicode.Scalar) -> Bool { c == "'" || c == "\"" }
+
     /// Splits a command line into words at whitespace. Single or double quotes keep spaces inside a word,
     /// as in `list-windows --format '%{app-name} | %{window-title}'`.
     static func words(_ line: String) -> [String] {
-        var words: [String] = [], word = "", inWord = false
-        var quote: Character?
-        for c in line {
+        var words: [String] = [], word = String.UnicodeScalarView(), inWord = false
+        var quote: Unicode.Scalar?
+        for c in line.unicodeScalars {
             if let q = quote {
                 if c == q { quote = nil } else { word.append(c) }
-            } else if c == "'" || c == "\"" {
+            } else if isQuote(c) {
                 quote = c
                 inWord = true
-            } else if c.isWhitespace {
-                if inWord { words.append(word) }
-                (word, inWord) = ("", false)
+            } else if isSpace(c) {
+                if inWord { words.append(String(word)) }
+                (word, inWord) = (String.UnicodeScalarView(), false)
             } else {
                 word.append(c)
                 inWord = true
             }
         }
-        if inWord { words.append(word) }
+        if inWord { words.append(String(word)) }
         return words
     }
 
@@ -129,8 +140,13 @@ extension Command {
     public static func line(_ args: [String]) -> String {
         guard args.first != "exec-and-forget" else { return args.joined(separator: " ") }
         return args.map { word in
-            guard word.isEmpty || word.contains(where: { $0.isWhitespace || $0 == "'" || $0 == "\"" }) else { return word }
-            return word.contains("'") ? "\"\(word)\"" : "'\(word)'"
+            let scalars = word.unicodeScalars
+            guard word.isEmpty || scalars.contains(where: { isSpace($0) || isQuote($0) }) else { return word }
+            if !scalars.contains("'") { return "'\(word)'" }
+            if !scalars.contains("\"") { return "\"\(word)\"" }
+            // Both kinds: single-quoted runs, each ' written as "'" between them. Adjacent runs make one word.
+            let runs = scalars.split(separator: "'", omittingEmptySubsequences: false).map { String(String.UnicodeScalarView($0)) }
+            return "'" + runs.joined(separator: "'\"'\"'") + "'"
         }.joined(separator: " ")
     }
 

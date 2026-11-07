@@ -46,6 +46,25 @@ struct NeighborTests {
         ws.focus(1)
         #expect(ws.neighbor(of: 1, .right) == 2)
     }
+
+    @Test func `A swipe moves between tiles, then leaves them to macOS`() {
+        var ws = three()
+        #expect(ws.focused == 3)
+        #expect(ws.swipeTarget(.up) == 2)
+        #expect(ws.swipeTarget(.left) == 1)
+        #expect(ws.swipeTarget(.right) == nil && ws.swipeTarget(.down) == nil)
+        ws.focus(1)
+        #expect(ws.swipeTarget(.left) == nil && ws.swipeTarget(.up) == nil && ws.swipeTarget(.down) == nil)
+        #expect(workspace(1).swipeTarget(.left) == nil && workspace(1).swipeTarget(.right) == nil)
+    }
+
+    @Test func `A swipe moves along an accordion's children`() {
+        var ws = workspace(3, algorithm: .dwindle(.accordion))
+        #expect(ws.swipeTarget(.left) == 2)
+        #expect(ws.swipeTarget(.right) == nil)
+        ws.focus(1)
+        #expect(ws.swipeTarget(.right) == 2)
+    }
 }
 
 struct SwapAndMoveTests {
@@ -179,5 +198,58 @@ struct ResizeTests {
     @Test func `Single window cannot resize`() {
         var ws = workspace(1)
         #expect(ws.resize(by: 50) == false)
+    }
+
+    /// Eleven or more siblings share less than `minimumRatio` each, so no share can move without another
+    /// dropping further below it. Resize leaves them be instead of handing the window a share of 0 or less.
+    @Test(arguments: [11, 12]) func `Resize among many siblings below the minimum leaves them be`(count: Int) {
+        var ws = workspace(count, bounds: rect(0, 0, 1512, 982))
+        ws.flatten()
+        ws.focus(1)
+        let equal = Array(repeating: 1 / Double(count), count: count)
+        #expect(ws.resize(by: 50) == false)
+        assertRatios(ws.root.ratios, equal)
+        #expect(ws.resize(by: -20) == false)
+        assertRatios(ws.root.ratios, equal)
+        #expect(ws.layout().frames[1]!.width > 0)
+    }
+
+    @Test func `Shrinking a share already below the minimum does not grow it`() {
+        var ws = workspace(2)
+        ws.root.setRatios([0.05, 0.95])
+        ws.focus(1)
+        #expect(ws.resize(by: -10) == false)
+        assertRatios(ws.root.ratios, [0.05, 0.95])
+        #expect(ws.resize(by: 100) == true, "growing takes from a sibling with room")
+        assertRatios(ws.root.ratios, [0.15, 0.85])
+    }
+}
+
+struct SplitTests {
+    @Test func `Split gives the dragged window the chosen half of the target's tile`() {
+        var ws = workspace(3)
+        #expect(shape(ws.root) == "h[1 v[2 3]]")
+        #expect(ws.split(1, with: 3, on: .down) == true)
+        #expect(shape(ws.root) == "h[v[1 3] 2]")
+        #expect(ws.layout().frames[1] == rect(0, 0, 500, 300))
+        #expect(ws.layout().frames[3] == rect(0, 300, 500, 300))
+        #expect(ws.split(2, with: 1, on: .left) == true)
+        #expect(shape(ws.root) == "h[3 1 2]")
+        #expect(ws.layout().frames[1] == rect(500, 0, 250, 600))
+        #expect(ws.focused == 3)
+    }
+
+    @Test func `Split between siblings turns the pair`() {
+        var ws = workspace(2)
+        #expect(ws.split(2, with: 1, on: .up) == true)
+        #expect(shape(ws.root) == "v[1 2]")
+        #expect(ws.split(1, with: 1, on: .up) == false)
+        #expect(ws.split(1, with: 99, on: .up) == false)
+    }
+
+    @Test func `Fixed, master and scrolling layouts do not split`() {
+        #expect(!workspace(2, algorithm: .fixed(rows: 1, columns: 2, expand: .columns)).canSplit(1, with: 2))
+        #expect(!workspace(2, algorithm: .scrolling).canSplit(1, with: 2))
+        #expect(!workspace(2, algorithm: .master).canSplit(1, with: 2))
     }
 }

@@ -24,7 +24,7 @@ static void clear_events(void)
 
 static void test_legacy(double sign)
 {
-    assert(mimi_post_legacy_swipe(sign));
+    assert(legacy_post_swipe(sign, true));
     assert(captured_count == 2);
     const int phases[] = {kPhaseBegan, kPhaseEnded};
     for (size_t i = 0; i < 2; i++) {
@@ -34,7 +34,7 @@ static void test_legacy(double sign)
         assert(CGEventGetIntegerValueField(event, kGestureSwipeMotion) == kGestureMotionHorizontal);
         assert(CGEventGetIntegerValueField(event, kGesturePhase) == phases[i]);
         assert(CGEventGetDoubleValueField(event, kGestureSwipeProgress) == sign);
-        assert(CGEventGetDoubleValueField(event, kGestureSwipeVelocityX) == sign * kMimiVelocity);
+        assert(CGEventGetDoubleValueField(event, kGestureSwipeVelocityX) == sign * kLegacyVelocity);
     }
     clear_events();
 }
@@ -56,9 +56,9 @@ static void test_augmented(double sign)
         assert(CGEventGetIntegerValueField(event, kGestureSwipeMotion) == kGestureMotionHorizontal);
         assert(CGEventGetIntegerValueField(event, kGesturePhase) == phases[i]);
         assert(CGEventGetIntegerValueField(event, kGesturePhaseAlias) == phases[i]);
-        assert(CGEventGetDoubleValueField(event, kGestureSwipeProgress) == -sign);
+        assert(CGEventGetDoubleValueField(event, kGestureSwipeProgress) == sign);
         assert(CGEventGetDoubleValueField(event, kGestureZoomDeltaY) == kMimiZoomDeltaY);
-        assert(CGEventGetDoubleValueField(event, kGestureSwipeVelocityX) == (i == 2 ? -sign * kMimiVelocity : 0.0));
+        assert(CGEventGetDoubleValueField(event, kGestureSwipeVelocityX) == (i == 2 ? sign * kMimiVelocity : 0.0));
 
         size_t payloadLength = 0;
         uint8_t *payload = build_iohid_payload(event, &payloadLength);
@@ -74,11 +74,11 @@ static void test_augmented(double sign)
         assert(fluid.swipeMask == 0);
         assert(fluid.gestureMotion == kGestureMotionHorizontal);
         assert(fluid.gestureFlavor == kIOHIDGestureFlavorDockPrimary);
-        assert(fluid.swipeProgress == fixed_1616(-sign));
+        assert(fluid.swipeProgress == fixed_1616(sign));
         if (i == 2) {
             IOHIDVelocityEventData velocity;
             memcpy(&velocity, payload + sizeof(header) + sizeof(fluid), sizeof(velocity));
-            assert(velocity.velocityX == fixed_1616(-sign * kMimiVelocity));
+            assert(velocity.velocityX == fixed_1616(sign * kMimiVelocity));
         }
         free(payload);
     }
@@ -89,7 +89,7 @@ int main(void)
 {
     const NSInteger versions[] = {14, 15, 16, 26, 27, 28};
     for (size_t v = 0; v < sizeof(versions) / sizeof(versions[0]); v++) {
-        const bool expected_legacy = versions[v] == 15;
+        const bool expected_legacy = versions[v] < 27;
         assert(uses_legacy_swipe_for_major_version(versions[v]) == expected_legacy);
         for (int direction = 0; direction < 2; direction++) {
             double sign = direction == 0 ? 1.0 : -1.0;
@@ -100,7 +100,7 @@ int main(void)
                 assert(CGEventGetIntegerValueField(captured[1], kGesturePhase) == kPhaseEnded);
                 for (size_t i = 0; i < captured_count; i++) {
                     assert(CGEventGetDoubleValueField(captured[i], kGestureSwipeProgress) == sign);
-                    assert(CGEventGetDoubleValueField(captured[i], kGestureSwipeVelocityX) == sign * kMimiVelocity);
+                    assert(CGEventGetDoubleValueField(captured[i], kGestureSwipeVelocityX) == sign * kLegacyVelocity);
                 }
                 clear_events();
             } else {
@@ -108,7 +108,7 @@ int main(void)
                 const int phases[] = {kPhaseBegan, kPhaseChanged, kPhaseEnded};
                 for (size_t i = 0; i < captured_count; i++) {
                     assert(CGEventGetIntegerValueField(captured[i], kGesturePhase) == phases[i]);
-                    assert(CGEventGetDoubleValueField(captured[i], kGestureSwipeProgress) == -sign);
+                    assert(CGEventGetDoubleValueField(captured[i], kGestureSwipeProgress) == augmented_sign(sign));
                 }
                 clear_events();
             }

@@ -10,6 +10,13 @@ final class BorderWindow {
         var cornerRadius: Int
         var color: DinkyConfig.Color
         var width: Double
+
+        /// The same shape in another colour.
+        func with(color: DinkyConfig.Color) -> Look {
+            var look = self
+            look.color = color
+            return look
+        }
     }
 
     private let target: UInt32
@@ -28,11 +35,12 @@ final class BorderWindow {
         if id != 0 { dinky_border_destroy(id) }
     }
 
-    /// Place and draw the border around `window`. With `moveOnly`, a border that would need redrawing hides instead.
+    /// Place and draw the border around `window`. With `moveOnly`, a border whose shape would change hides instead,
+    /// as redrawing it at every size of a resize costs more than a frame; a new colour alone is drawn, once.
     func update(_ window: Window, color: DinkyConfig.Color, config: Borders, moveOnly: Bool = false) {
         let look = Look(size: window.frame.size, cornerRadius: window.cornerRadius,
                         color: color, width: config.width)
-        if moveOnly, look != drawn { return hide() }
+        if moveOnly, drawn?.with(color: color) != look { return hide() }
         let scale = backingScale(of: window.frame)
         if scale != self.scale { recreate(scale: scale) }
         guard id != 0 else { return }
@@ -50,6 +58,16 @@ final class BorderWindow {
             drawn = look
         }
         isShown = true
+    }
+
+    /// Follows a window that only moved: the border keeps its shape, Space and place in the stacking, so it is moved
+    /// without being redrawn or re-ordered. False if it needs `update` instead: it is hidden, or the window has a new
+    /// size or reached a display of another scale.
+    func follow(_ window: Window) -> Bool {
+        guard isShown, let drawn, drawn.size == window.frame.size,
+              backingScale(of: window.frame) == scale else { return false }
+        dinky_border_follow(id, window.frame, drawn.width)
+        return true
     }
 
     func hide() {

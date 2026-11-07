@@ -30,6 +30,11 @@ public struct FrameResult: Equatable, Sendable {
     public var matched: Bool { got.map { $0.isClose(to: target, within: 2) } ?? false }
 }
 
+extension Sequence<FrameResult> {
+    /// Windows whose frame could not be read back: their app is likely hung, or the window is gone.
+    public var unreadable: Set<WindowID> { Set(filter { $0.got == nil }.map(\.job.id)) }
+}
+
 /// Schedules frame writes: one serial queue per process so a slow app only stalls itself,
 /// the newest frame per window wins, and a window that refuses its frame is written at most twice.
 /// Animation steps take a lighter path on the same queues: written once, not read back, and only moved
@@ -40,46 +45,64 @@ public final class FrameScheduler: @unchecked Sendable {
 
     private let settle: TimeInterval
     private let prepare: (Int32) -> Void
+    private let beforeBatch: (Int32) -> Void
     private let read: (FrameJob) -> CGRect?
     private let write: (FrameJob) -> Void
     private let move: (FrameJob) -> Void
+    private let alive: (Int32) -> Bool
 
     private let lock = NSLock()
     private var apps: [Int32: App] = [:]
     private var minimums: [WindowID: CGSize] = [:]
-    /// Refusals seen once, by window: a minimum only when a later pass sees the same one.
-    private var candidates: [WindowID: CGSize] = [:]
+    /// The last refusal of each window: a minimum once a pass asking for another size sees the same one.
+    private var candidates: [WindowID: Refusal] = [:]
     /// Bumped by `cancel`; writes queued under an older generation are dropped.
     private var generation = 0
 
     /// `prepare` runs once per process before its first write; `read`, `write` and `move` (position only)
-    /// run on that process's queue.
+    /// run on that process's queue. `beforeBatch` refreshes app state before every nonempty drain.
+    /// `alive` says whether a process is still running.
     public init(settle: TimeInterval = 0.1, prepare: @escaping (Int32) -> Void = { _ in },
+                beforeBatch: @escaping (Int32) -> Void = { _ in },
+                alive: @escaping (Int32) -> Bool = { kill($0, 0) == 0 || errno == EPERM },
                 read: @escaping (FrameJob) -> CGRect?, write: @escaping (FrameJob) -> Void,
                 move: ((FrameJob) -> Void)? = nil) {
         self.settle = settle
         self.prepare = prepare
+        self.beforeBatch = beforeBatch
+        self.alive = alive
         self.read = read
         self.write = write
         self.move = move ?? write
     }
 
-    /// Sizes windows refused to go below, seen the same on two passes. Only dimensions that were refused are set.
+    /// Sizes windows refused to go below, the same for two different sizes asked. Only dimensions that were
+    /// refused are set.
     public var minimumSizes: [WindowID: CGSize] { lock.withLock { minimums } }
-
-    /// Windows that refused a size once and wait for a second pass to tell a minimum from an app catching up.
-    public var unconfirmedMinimums: Set<WindowID> { lock.withLock { Set(candidates.keys) } }
 
     /// Queue frames. `completion` gets the results of every process queue these jobs went to,
     /// once each has written them (or newer frames for the same windows).
     public func submit(_ jobs: [FrameJob], completion: Completion? = nil) {
+        enqueue(jobs, progress: nil, completion: completion)
+    }
+
+    /// Queue frames as `submit(_:completion:)` does, and also hand each process queue's results to `progress`
+    /// as soon as that queue is done, before `completion`: a caller that cannot wait for a hung app still learns
+    /// about the others. Neither takes a default, so a lone trailing closure always picks the other overload.
+    public func submit(_ jobs: [FrameJob], progress: @escaping Completion, completion: @escaping Completion) {
+        enqueue(jobs, progress: progress, completion: completion)
+    }
+
+    private func enqueue(_ jobs: [FrameJob], progress: Completion?, completion: Completion?) {
         let byPid = Dictionary(grouping: jobs, by: \.pid)
         guard !byPid.isEmpty else { completion?([]); return }
-        let batch = Batch(waiting: byPid.count, completion)
+        let batch = Batch(waiting: byPid.count, progress: progress, completion: completion)
         lock.withLock {
             for (pid, jobs) in byPid {
                 let app = app(pid)
                 for job in jobs {
+                    app.revision += 1
+                    app.latest[job.id] = app.revision
                     if let i = app.pending.firstIndex(where: { $0.id == job.id }) { app.pending[i] = job } else { app.pending.append(job) }
                 }
                 app.batches.append(batch)
@@ -115,14 +138,40 @@ public final class FrameScheduler: @unchecked Sendable {
         app.queue.async { self.drain(app) }
     }
 
-    /// Forgets a window that is gone: its minimum size, any refusal waiting to be confirmed, and what steps wrote.
+    /// Forgets a window that is gone: its minimum size, its last refusal, and what steps wrote.
     /// Window ids are reused, so a new window must not inherit them.
     public func forget(_ id: WindowID) {
         lock.withLock {
             minimums[id] = nil
             candidates[id] = nil
+            for app in apps.values { app.latest[id] = nil }
             // What steps wrote is the queue's alone, so it is cleared there, after anything already queued.
             for app in apps.values { app.queue.async { app.written[id] = nil; app.stepSizes[id] = nil } }
+        }
+    }
+
+    /// Forgets a process that quit. Pids are reused, so a new process with the same pid must be prepared again
+    /// and must not inherit what steps wrote. Runs on the process's queue, after anything already queued. Frames
+    /// queued meanwhile, from a pass that still saw the process's windows, are written by a queue that prepares
+    /// again and is dropped once nothing more is waiting on it: one pid never has two queues writing at once.
+    public func forget(pid: Int32) {
+        lock.withLock {
+            guard let app = apps[pid] else { return }
+            app.queue.async {
+                app.written = [:]
+                app.stepSizes = [:]
+                self.lock.withLock {
+                    app.forgotten = true
+                    self.dropIfDone(app)
+                }
+            }
+        }
+    }
+
+    /// Drops a forgotten process's queue once nothing is waiting on it. Under the lock.
+    private func dropIfDone(_ app: App) {
+        if app.forgotten, apps[app.pid] === app, !app.scheduled, app.pending.isEmpty, app.steps.isEmpty, app.batches.isEmpty {
+            apps[app.pid] = nil
         }
     }
 
@@ -142,33 +191,48 @@ public final class FrameScheduler: @unchecked Sendable {
 
     /// Take everything pending for one process and write it, steps first. Runs on the process's queue.
     private func drain(_ app: App) {
-        let (steps, jobs, batches, needsPrepare, generation) = lock.withLock {
+        let (steps, jobs, batches, needsPrepare, generation, revisions) = lock.withLock {
             defer { app.steps = []; app.pending = []; app.batches = []; app.scheduled = false; app.prepared = true }
-            return (app.steps, app.pending, app.batches, !app.prepared, self.generation)
+            return (app.steps, app.pending, app.batches, !app.prepared || app.forgotten, self.generation, app.latest)
+        }
+        // An interrupted write may never have reached the window. Do not reuse its known-size shortcut.
+        if app.writtenGeneration != generation {
+            app.written = [:]
+            app.writtenGeneration = generation
         }
         if needsPrepare { prepare(app.pid) }
+        if !steps.isEmpty || !jobs.isEmpty { beforeBatch(app.pid) }
         for job in steps {
+            guard lock.withLock({ self.generation == generation }) else { break }
             app.written[job.id] == job.frame.size ? move(job) : write(job)
             app.written[job.id] = job.frame.size
             app.stepSizes[job.id, default: []].insert(job.frame.size)
         }
-        let results = run(jobs, stepSizes: app.stepSizes) { self.lock.withLock { self.generation } == generation }
+        let results = run(jobs, stepSizes: app.stepSizes) { job in
+            self.lock.withLock { self.generation == generation && app.latest[job.id] == revisions[job.id] }
+        }
         for result in results {
             if result.written { app.written[result.job.id] = nil }
             app.stepSizes[result.job.id] = nil
         }
-        // In place, or already where its minimum lets it be: whatever it refused before, it has caught up.
-        lock.withLock { for result in results where result.matched || !result.written { candidates[result.job.id] = nil } }
+        // A pass can still hold the windows of a process that quit: its queue goes once they are written.
+        let quit = !alive(app.pid)
+        lock.withLock {
+            // In place, or already where its minimum lets it be: whatever it refused before, it has caught up.
+            for result in results where result.matched || !result.written { candidates[result.job.id] = nil }
+            if quit { app.forgotten = true }
+            dropIfDone(app)
+        }
         for batch in batches { batch.report(results) }
     }
 
     /// Write, settle, read back; write the misses once more, settle, read back again. Writes only while `live`.
     /// A window already where its recorded minimum size lets it be is neither written nor retried. A window
     /// still at a size an animation step asked for is catching up, not refusing, so it shows no minimum.
-    private func run(_ jobs: [FrameJob], stepSizes: [WindowID: Set<CGSize>], live: () -> Bool) -> [FrameResult] {
+    private func run(_ jobs: [FrameJob], stepSizes: [WindowID: Set<CGSize>], live: (FrameJob) -> Bool) -> [FrameResult] {
         var results = jobs.map { job in
             let current = read(job), target = reachable(job)
-            let write = live() && !(current?.isClose(to: target, within: 1) ?? false)
+            let write = live(job) && !(current?.isClose(to: target, within: 1) ?? false)
             if write { self.write(job) }
             return FrameResult(job: job, target: target, got: current, written: write)
         }
@@ -179,14 +243,17 @@ public final class FrameScheduler: @unchecked Sendable {
 
         // Only windows that answered and landed elsewhere; an unreadable (possibly hung) one is not worth a second try.
         let misses = written.filter { i in results[i].got.map { !$0.isClose(to: results[i].target, within: 2) } ?? false }
-        guard !misses.isEmpty, live() else { return results }
         for i in misses {
+            guard live(results[i].job) else { continue }
             write(results[i].job)
             results[i].retried = true
         }
+        let retried = misses.filter { results[$0].retried }
+        guard !retried.isEmpty else { return results }
         wait()
-        for i in misses {
+        for i in retried {
             results[i].got = read(results[i].job)
+            guard live(results[i].job) else { continue }
             recordMinimum(results[i], stepSizes: stepSizes[results[i].job.id] ?? [])
         }
         return results
@@ -203,26 +270,46 @@ public final class FrameScheduler: @unchecked Sendable {
     }
 
     /// A window that came back larger than asked, where it was put, may have a minimum size in that dimension. It
-    /// counts once a later pass sees the same refusal: an app still resizing to an earlier size (Ghostty reflowing,
-    /// an Electron app, or a size an animation step asked for) has caught up by then. A window somewhere else has
-    /// left (native full screen, another Space) and says nothing about how small it can be.
+    /// counts once a pass asking for a different size gets the same size back. Asking the same size again proves
+    /// nothing: an app that snaps to a grid (Terminal's rows and columns) misses the same way every time, but a
+    /// smaller ask snaps smaller, while a real minimum comes back unchanged. An app still resizing to an earlier
+    /// size (Ghostty reflowing, an Electron app, or a size an animation step asked for) has caught up by the later
+    /// pass. A window somewhere else has left (native full screen, another Space) and says nothing about how small
+    /// it can be.
     private func recordMinimum(_ result: FrameResult, stepSizes: Set<CGSize>) {
         let id = result.job.id
         guard let got = result.got else { return }
         guard abs(got.minX - result.job.frame.minX) <= 2, abs(got.minY - result.job.frame.minY) <= 2,
               !stepSizes.contains(got.size) else { return lock.withLock { candidates[id] = nil } }
-        let wanted = result.job.frame.size
-        let refused = CGSize(width: got.width > wanted.width + 2 ? got.width : 0,
-                             height: got.height > wanted.height + 2 ? got.height : 0)
+        let refusal = Refusal(asked: result.job.frame.size, got: got.size)
         lock.withLock {
-            let seen = candidates[id] ?? .zero
-            candidates[id] = refused == .zero ? nil : refused
-            let confirmed = CGSize(width: refused.width > 0 && abs(refused.width - seen.width) <= 2 ? refused.width : 0,
-                                   height: refused.height > 0 && abs(refused.height - seen.height) <= 2 ? refused.height : 0)
-            if confirmed != .zero {
-                minimums[id] = minimums[id]?.grown(to: confirmed) ?? confirmed
-                candidates[id] = nil
+            if let seen = candidates[id] {
+                let confirmed = refusal.confirms(seen)
+                if confirmed != .zero { minimums[id] = minimums[id]?.grown(to: confirmed) ?? confirmed }
             }
+            candidates[id] = refusal.got == .zero ? nil : refusal
+        }
+    }
+
+    /// The size a window was asked for and the size it came back at, in the dimensions where it came back more
+    /// than 2 pt larger. Others are zero.
+    private struct Refusal {
+        var asked = CGSize.zero
+        var got = CGSize.zero
+
+        init(asked: CGSize, got: CGSize) {
+            if got.width > asked.width + 2 { self.asked.width = asked.width; self.got.width = got.width }
+            if got.height > asked.height + 2 { self.asked.height = asked.height; self.got.height = got.height }
+        }
+
+        /// The minimum this and an earlier refusal show: each dimension both refused, at sizes asked more than
+        /// 2 pt apart, coming back within 2 pt of each other.
+        func confirms(_ earlier: Refusal) -> CGSize {
+            func minimum(_ asked: CGFloat, _ got: CGFloat, _ askedBefore: CGFloat, _ gotBefore: CGFloat) -> CGFloat {
+                got > 0 && gotBefore > 0 && abs(got - gotBefore) <= 2 && abs(asked - askedBefore) > 2 ? max(got, gotBefore) : 0
+            }
+            return CGSize(width: minimum(asked.width, got.width, earlier.asked.width, earlier.got.width),
+                          height: minimum(asked.height, got.height, earlier.asked.height, earlier.got.height))
         }
     }
 
@@ -230,7 +317,12 @@ public final class FrameScheduler: @unchecked Sendable {
     private final class App {
         let pid: Int32
         let queue: DispatchQueue
+        /// Known writes belong to one cancellation generation. Process queue only, like `written` below.
+        var writtenGeneration = -1
         var pending: [FrameJob] = []
+        var revision = 0
+        /// Submit revisions survive draining, so a newer request also supersedes an in-flight retry.
+        var latest: [WindowID: Int] = [:]
         var batches: [Batch] = []
         var steps: [FrameJob] = []
         /// The size each window's last step wrote, so the next step can be a plain move. Queue only.
@@ -240,6 +332,9 @@ public final class FrameScheduler: @unchecked Sendable {
         var stepSizes: [WindowID: Set<CGSize>] = [:]
         var scheduled = false
         var prepared = false
+        /// The process quit. Each drain prepares again, in case the pid is a new process's by then, and the queue
+        /// is dropped once idle.
+        var forgotten = false
 
         init(_ pid: Int32) {
             self.pid = pid
@@ -247,19 +342,23 @@ public final class FrameScheduler: @unchecked Sendable {
         }
     }
 
-    /// Collects results from each process queue a submit went to, then calls its completion.
+    /// Collects results from each process queue a submit went to, passing each on to its progress, then calls
+    /// its completion.
     private final class Batch {
         private let lock = NSLock()
         private var waiting: Int
         private var results: [FrameResult] = []
+        private let progress: Completion?
         private let completion: Completion?
 
-        init(waiting: Int, _ completion: Completion?) {
+        init(waiting: Int, progress: Completion?, completion: Completion?) {
             self.waiting = waiting
+            self.progress = progress
             self.completion = completion
         }
 
         func report(_ new: [FrameResult]) {
+            progress?(new)
             let done: [FrameResult]? = lock.withLock {
                 results += new
                 waiting -= 1
