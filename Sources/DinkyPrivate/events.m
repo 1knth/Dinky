@@ -138,6 +138,9 @@ DinkyWindowInfo dinky_window_info(uint32_t windowID)
                 CFNumberGetValue(CFArrayGetValueAtIndex(radii, 0), kCFNumberIntType, &info.cornerRadius);
             }
             if (radii) CFRelease(radii);
+        } else {
+            // SkyLight added this private query in macOS 26; older windows use the standard 9-point radius.
+            info.cornerRadius = 9;
         }
     }
     if (iterator) CFRelease(iterator);
