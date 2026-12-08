@@ -1,0 +1,4 @@
+interface:
+  display_name: "ring Release"
+  short_description: "Review ring changes and release notes, then build the signed archive"
+  default_prompt: "Use $ring-release to review ring release readiness; package only when requested."

@@ -1,0 +1,11 @@
+<svg viewBox="0 0 160 100" role="img" aria-label="A stacked container: three title rows above the one window that shows">
+  <rect class="display" x="0.5" y="0.5" width="159" height="99" rx="4"/>
+  <rect class="tile off" x="6" y="6" width="148" height="10" rx="2"/>
+  <text x="80.0" y="11.0">1</text>
+  <rect class="tile focus" x="6" y="16" width="148" height="10" rx="2"/>
+  <text x="80.0" y="21.0">2</text>
+  <rect class="tile off" x="6" y="26" width="148" height="10" rx="2"/>
+  <text x="80.0" y="31.0">3</text>
+  <rect class="tile focus" x="6" y="36" width="148" height="58" rx="2"/>
+  <text x="80.0" y="65.0">2</text>
+</svg>

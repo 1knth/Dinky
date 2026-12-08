@@ -1,10 +1,14 @@
-<svg viewBox="0 0 320 70" role="img" aria-label="Five workspaces: 1 to 3 on the main display, 4 and 5 on the secondary; 2 and 4 are showing">
-  <rect class="tile" x="6" y="6" width="44" height="30" rx="2"/><text x="28" y="21">1</text>
-  <rect class="tile focus" x="58" y="6" width="44" height="30" rx="2"/><text x="80" y="21">2</text>
-  <rect class="tile" x="110" y="6" width="44" height="30" rx="2"/><text x="132" y="21">3</text>
-  <rect class="tile focus" x="194" y="6" width="44" height="30" rx="2"/><text x="216" y="21">4</text>
-  <rect class="tile" x="246" y="6" width="44" height="30" rx="2"/><text x="268" y="21">5</text>
-  <path class="display" fill="none" d="M6 44 v4 h148 v-4 M194 44 v4 h96 v-4"/>
-  <text x="80" y="60">main</text>
-  <text x="242" y="60">secondary</text>
+<svg viewBox="0 0 320 110" role="img" aria-label="Three Spaces of one display, one per workspace: the Space of workspace 1 is on screen with its two windows, the Spaces of workspaces 2 and 3 are slid off screen with theirs">
+  <rect class="display" x="0.5" y="0.5" width="150" height="84" rx="4"/>
+  <rect class="tile focus" x="8" y="8" width="65" height="68" rx="2"/><text x="40.5" y="42">A</text>
+  <rect class="tile" x="78" y="8" width="65" height="68" rx="2"/><text x="110.5" y="42">B</text>
+  <text x="75" y="97">on screen: workspace 1</text>
+  <rect class="empty" x="170.5" y="0.5" width="70" height="84" rx="4"/>
+  <rect class="tile off" x="177" y="8" width="57" height="32" rx="2"/><text x="205.5" y="24">C</text>
+  <rect class="tile off" x="177" y="44" width="57" height="32" rx="2"/><text x="205.5" y="60">D</text>
+  <text x="205.5" y="97">workspace 2</text>
+  <rect class="empty" x="249.5" y="0.5" width="70" height="84" rx="4"/>
+  <rect class="tile off" x="256" y="8" width="57" height="68" rx="2"/><text x="284.5" y="42">E</text>
+  <text x="284.5" y="97">workspace 3</text>
+  <text x="245" y="108">slid off screen</text>
 </svg>

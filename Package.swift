@@ -1,80 +1,71 @@
 // swift-tools-version:6.0
 import PackageDescription
 
+// ring, an i3-style window manager for macOS. ARCHITECTURE.md says what each target is for.
+//
+// Targets above RingPrivate in the list are pure Swift and test without a screen. RingPrivate, RingAX,
+// RingInput and RingOverlay talk to macOS; their tests drive real windows and are run with `just test-live`.
+
+let swift: [SwiftSetting] = [.swiftLanguageMode(.v5)]
+
 let package = Package(
-    name: "dinky",
+    name: "ring",
     platforms: [.macOS(.v15)],
-    dependencies: [
-        .package(url: "https://github.com/dduan/TOMLDecoder", exact: "0.4.4"),
-        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.9.6"),
+    products: [
+        .executable(name: "ring", targets: ["ring"]),
+        .executable(name: "ring-msg", targets: ["ring-msg"]),
     ],
     targets: [
-        // Private SkyLight and CGS calls. Objective-C, capability checked, nothing else lives here.
+        // The tree and what is decided about it.
+        .target(name: "RingModel", swiftSettings: swift),
+        .target(name: "RingTree", dependencies: ["RingModel"], swiftSettings: swift),
+        .target(name: "RingRender", dependencies: ["RingModel"], swiftSettings: swift),
+        .target(name: "RingLang", dependencies: ["RingModel"], swiftSettings: swift),
+        .target(name: "RingPolicy", swiftSettings: swift),
+        .target(name: "RingIPC", swiftSettings: swift),
+        .target(name: "RingTrace", swiftSettings: swift),
+
+        // macOS.
         .target(
-            name: "DinkyPrivate",
+            name: "RingPrivate",
             linkerSettings: [
                 .unsafeFlags(["-F/System/Library/PrivateFrameworks", "-framework", "SkyLight"]),
                 .linkedFramework("ApplicationServices"),
                 .linkedFramework("AppKit"),
             ]
         ),
-        // Pure layout engine: trees, rectangles, no AppKit. Fully unit tested.
+        .target(name: "RingAX", swiftSettings: swift),
+        .target(name: "RingInput", dependencies: ["RingTrace"], swiftSettings: swift),
+        .target(name: "RingOverlay", swiftSettings: swift),
+
+        // The app.
         .target(
-            name: "DinkyLayout",
-            swiftSettings: [.swiftLanguageMode(.v5)]
+            name: "RingApp",
+            dependencies: ["RingModel", "RingTree", "RingRender", "RingLang", "RingPolicy", "RingIPC",
+                           "RingPrivate", "RingAX", "RingInput", "RingOverlay", "RingTrace"],
+            swiftSettings: swift
         ),
-        .testTarget(
-            name: "DinkyLayoutTests",
-            dependencies: ["DinkyLayout"],
-            swiftSettings: [.swiftLanguageMode(.v5)]
-        ),
-        // The command vocabulary shared by bindings, CLI and menu: parsing and reference. Unit tested.
-        .target(
-            name: "DinkyCommands",
-            dependencies: ["DinkyLayout", "DinkyConfig"],
-            swiftSettings: [.swiftLanguageMode(.v5)]
-        ),
-        .testTarget(
-            name: "DinkyCommandsTests",
-            dependencies: ["DinkyCommands", "DinkyConfig", .product(name: "TOMLDecoder", package: "TOMLDecoder")],
-            swiftSettings: [.swiftLanguageMode(.v5)]
-        ),
-        // Config types and TOML loading. No AppKit; Carbon.HIToolbox for the key codes only. Unit tested.
-        .target(
-            name: "DinkyConfig",
-            dependencies: [.product(name: "TOMLDecoder", package: "TOMLDecoder")],
-            swiftSettings: [.swiftLanguageMode(.v5)]
-        ),
-        .testTarget(
-            name: "DinkyConfigTests",
-            dependencies: ["DinkyConfig"],
-            swiftSettings: [.swiftLanguageMode(.v5)]
-        ),
-        // Reading and writing the CLI socket. Foundation only. Unit tested.
-        .target(
-            name: "DinkySocket",
-            swiftSettings: [.swiftLanguageMode(.v5)]
-        ),
-        .testTarget(
-            name: "DinkySocketTests",
-            dependencies: ["DinkySocket"],
-            swiftSettings: [.swiftLanguageMode(.v5)]
-        ),
-        // The app and CLI.
-        .executableTarget(
-            name: "dinky",
-            dependencies: [
-                "DinkyPrivate", "DinkyLayout", "DinkyConfig", "DinkyCommands", "DinkySocket",
-                .product(name: "Sparkle", package: "Sparkle"),
-            ],
-            swiftSettings: [.swiftLanguageMode(.v5)],
-            // The app bundle carries Sparkle.framework in Contents/Frameworks.
-            linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
-        ),
-        .testTarget(
-            name: "DinkyAppTests",
-            dependencies: ["dinky", "DinkyConfig", "DinkyPrivate"],
-            swiftSettings: [.swiftLanguageMode(.v5)]
-        ),
+        .executableTarget(name: "ring", dependencies: ["RingApp"], swiftSettings: swift),
+        // `ring msg` without the app around it: plain C, so that a script's command starts in a millisecond.
+        .executableTarget(name: "ring-msg"),
+
+        // Tools for looking at the machine by hand, and the app the Accessibility tests drive.
+        .executableTarget(name: "AXTestHost", swiftSettings: swift),
+        .executableTarget(name: "InputProbe", dependencies: ["RingInput"], swiftSettings: swift),
+        .executableTarget(name: "OverlayDemo", dependencies: ["RingOverlay"], swiftSettings: swift),
+
+        // Tests.
+        .testTarget(name: "RingModelTests", dependencies: ["RingModel"], swiftSettings: swift),
+        .testTarget(name: "RingTreeTests", dependencies: ["RingTree", "RingModel"], swiftSettings: swift),
+        .testTarget(name: "RingRenderTests", dependencies: ["RingRender", "RingModel"], swiftSettings: swift),
+        .testTarget(name: "RingLangTests", dependencies: ["RingLang", "RingModel"], swiftSettings: swift),
+        .testTarget(name: "RingPolicyTests", dependencies: ["RingPolicy"], swiftSettings: swift),
+        .testTarget(name: "RingIPCTests", dependencies: ["RingIPC"], swiftSettings: swift),
+        .testTarget(name: "RingAppTests", dependencies: ["RingApp"], swiftSettings: swift),
+        .testTarget(name: "RingPrivateTests", dependencies: ["RingPrivate"], swiftSettings: swift),
+        .testTarget(name: "RingAXTests", dependencies: ["RingAX", "AXTestHost"], swiftSettings: swift),
+        .testTarget(name: "RingInputTests", dependencies: ["RingInput"], swiftSettings: swift),
+        .testTarget(name: "RingInputLiveTests", dependencies: ["RingInput"], swiftSettings: swift),
+        .testTarget(name: "RingOverlayTests", dependencies: ["RingOverlay"], swiftSettings: swift),
     ]
 )

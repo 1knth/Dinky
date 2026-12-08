@@ -224,3 +224,141 @@ Runs, 150 steps each: seeds 11, 21 and 22 found nothing (earlier fuzzer versions
 **`move-window-to-workspace --follow` leaves the moved window unfocused** (din-mocv). After the move the source Space loses the active app's window, macOS activates Finder, and nothing focuses the window on arrival: `list-windows --focused` says no window is focused.
 
 On the "weirdness when switching to empty spaces" report: landing on an empty workspace by itself never moved the display in these runs (by dinky 38 of 38 times, by native Control-Arrow 32 of 32, seeds 21 to 23 and 31 to 33), and no frame changed during the idle period after a landing. What moves the user away from an empty workspace is the activation follower: din-4wkw when an app quits or hides there, din-2h2u when a document or window is opened from there, and din-czpm when a Cmd-Tab from there comes too soon and is dropped.
+
+## Addendum, 6 December 2026: showing a workspace without switching Space
+
+Run on a MacBook with macOS 15.7.7 (24G720), SIP on, one display, eight user Spaces. Probes were standalone tools posting to the live session; the windows were a throwaway host app's unless noted.
+
+**The Dock swipe has a floor.** One legacy swipe at velocity 9999 flips `SLSManagedDisplayGetCurrentSpace` after 47 to 81 ms (mean 57 to 62 over six runs). Velocity 500, 100,000 and 10,000,000 measure the same; 50 is slower (mean 90). Two to five swipes posted back to back land in the same 55 to 65 ms and on the right Space, 76 of 78 (the two misses raced switches the running app posted). A 30 ms pause between swipes made a two-Space jump take 137 ms.
+
+**Other ways to take another app's windows off screen, from a process that is not the Dock:**
+
+| Route | Result |
+|---|---|
+| `SLSBridgedMoveWindowsToManagedSpaceOperation` | Works. The call returns in 0.05 ms and the windows are on the other Space, off screen, 0.8 ms per window later (6 windows 5 ms, 40 windows 31 ms). Apps get occlusion notifications both ways. One operation, one per window, and one per window from several threads all take the same time. |
+| `SLSMoveWindowsToManagedSpace`, the compat-ID workaround | No effect. |
+| `-invokeFallback` on the bridged operation | No effect: it is the same refused call. `-performWithWMBridgeDelegate` is the route that works. |
+| `SLSBridgedRemoveWindowsFromSpacesOperation` / `AddWindowsToSpaces` | Remove has no effect. `SpaceAddWindowsAndRemoveFromSpaces` adds without removing, leaving the window on both Spaces. |
+| `SLSSetWindowAlpha`, `SLSMoveWindow`, `SLSSetWindowTransform`, `SLSOrderWindow` | Return success (or error 1000 for order) and change nothing. |
+| AX position past the screen corner | Works, 0.2 ms per window for an idle app, but macOS keeps a 1 by 28 point sliver on screen, the app sees every move, and a busy app answers late. |
+
+**Swapping two Spaces' windows** with two bridged moves, incoming first: 4 + 4 host windows settled in 8 to 18 ms over eight swaps. In the app, on real windows (one or two a side, release build, 24 switches): on screen after 3.2 to 24.7 ms, median 5.6; hooks and trees added a median 3.8 ms. The first visit to a workspace after launch takes longer, 40 to 200 ms, while its windows are classified through Accessibility, as it does after a Space switch.
+
+Not tried: `SLSBridgedShowSpacesOperation` and `HideSpaces` with `ManagedDisplaySetCurrentSpace`, which would be constant time but leave the Dock believing the display is on another Space.
+
+## Addendum, 7 December 2026: a Space per workspace, slid on and off the screen
+
+Same MacBook (Mac14,2, macOS 15.7.7, SIP on, one display at 60 Hz, on battery). Probes were standalone tools
+on throwaway windows of the test host app, with the installed dinky stepped aside.
+
+**The stopwatch was wrong by 20 ms for keys.** `wmbench` posted one key per process, and the first event a
+process posts takes 20 to 40 ms to leave it (12 ms inside `CGEventPost` alone); every later one reaches an
+event tap 0.3 ms after it is posted, at the session tap and the HID tap alike. Every "by key" row of the run
+of 6 December carried that, for all three window managers. `wmbench` now posts a key nobody binds first.
+With that, the dinky of 6 December switches two workspaces of two windows in 10 ms by key, not 33, and of six
+windows in 22 ms.
+
+**Where those 10 ms went** (`DINKY_TRACE=1`, times since the key event was made): the event tap has it after
+0.15 ms, the command has run after 0.3, the layout pass is done after 0.4, both Space moves are sent after
+0.6. Then the focus request, which is synchronous, waits 9 to 14 ms for WindowServer to finish the moves.
+dinky's own code was 0.6 ms of the switch. The rest is WindowServer moving windows between Spaces: about 3 ms
+per request and 1 to 1.5 ms per window that is visible (a window that is covered moves in 0.1 ms, which is
+why an earlier probe with stacked windows read 0.8 ms).
+
+**What else takes a set of windows off screen from an ordinary process**, measured on two Spaces with six
+tiled, visible windows each, time until WindowServer reports the new state:
+
+| Route | Result |
+|---|---|
+| Two `SLSBridgedMoveWindowsToManagedSpaceOperation`, as before | 8.5 to 13.5 ms |
+| The same two inside `-[NSWMWindowCoordinator performWindowManagementBridgeTransactionUsingBlock:]` | works, 8 to 14 ms: batching buys nothing |
+| `SLSBridgedShowSpacesOperation` for one Space and `SLSBridgedHideSpacesOperation` for the other | works, with the Dock's current Space untouched; 4.4 to 13 ms, so it costs per window like a move |
+| `SLSBridgedSpaceSetTransformOperation`: one Space slid away, the other back | works; **1.9 to 2.4 ms, and the same with one window on each Space** |
+| `SLSBridgedSpaceSetAlphaOperation` to 0 | works, but the windows stay where they are for the mouse and their apps are not told |
+| `SLSBridgedManagedDisplaySetCurrentSpaceOperation` after showing the Space | works: SkyLight reports the new current Space and `kAXWindows` lists its windows. WindowServer is busy 7 to 26 ms afterwards |
+
+The delegate these go through is found with SkyLight's non-exported `SLSWMBridgeDelegate()`; in a process with
+AppKit loaded it is `NSWMWindowCoordinator`. `-performWithWMBridgeDelegate` on the operation is enough.
+
+**What a slid Space is like.** Its windows are composited off screen. `kCGWindowIsOnscreen` stays true and the
+frame WindowServer reports is the window's own minus the slide (a window at y 40 on a Space slid by 50,000
+reads y -49,960; slides of 100,000 work). The app is told its window is occluded, and told it is visible
+again when the Space comes back (`NSWindow.occlusionState`), the same as for hiding the Space. A frame
+written through the app while the Space is away is kept. Mission Control opening and closing leaves the
+slide alone.
+
+**What a drawn Space that is not current is like.** Its windows are on screen and take focus and the
+keyboard. They share one stacking order with the windows of the current Space. `kAXWindows` of their apps
+does not list them. New windows open on the current Space, not on it. After the Space is made current
+without the Dock, the Dock's own Space is still drawn, the Dock still believes in it, and Mission Control
+lists only the Dock's desktops: a Space made through the bridge is not in its strip at all on 15.7.7, which
+also holds for the one hidden Space dinky used until now. A Dock-driven switch (Control-arrow) from there
+moves the current Space to the Dock's next desktop and leaves the drawn Space drawn.
+
+**WindowServer keeps a front app per Space.** It notes the app that comes to the front against the Space that
+is current at that moment, and when a Space becomes current it brings that Space's app forward if it has a
+window there, else the owner of the frontmost window there. A switch that focuses first and makes the Space
+current afterwards therefore ends with the wrong app in front unless the Space is told its front app
+(`SLSBridgedSpaceSetFrontPSNOperation`) each time focus is asked for.
+
+**Windows on all Spaces** (`NSWindowCollectionBehaviorCanJoinAllSpaces`, which dinky's border and title bar
+panels were) are drawn with the Dock's Space once another Space is current: under the windows they were
+ordered against. Kept on one Space and moved to their window's Space with the same bridged move, they stack
+against it as before.
+
+More exactly, they are drawn with the Space that was last drawn through `SLSBridgedShowSpacesOperation` on their
+display, slid or not (measured on 15.7.7 with stages: another app's launcher panel, Finder's desktop window and
+a Notification Center window all read y -399,771 and so on while a slid stage was the last drawn). Showing a
+Space that is drawn already does not make it the last; hiding it and showing it again does. Sliding the Space
+they are drawn with moves them with it, and sliding any other Space does not. Hence ring's anchor: an empty
+Space per display that is never slid and is drawn again after any other Space is drawn.
+
+**Making a Space** takes 3.3 ms. Removing one is refused while it is its display's current Space.
+
+**Other costs found on the way.** The menu bar item asked the system for the name of every process after
+every commit, 0.7 to 1.9 ms. `dinky msg` spends 5.5 of its 6.0 ms starting up (`/usr/bin/true` takes 1.3 on
+this Mac); the socket round trip is 0.4 ms. One Accessibility frame write to an idle app is 2.7 ms when the
+window only moves and 4.0 ms when it is resized too: reading Enhanced User Interface 0.26, size 1.0, position
+0.5, size again 0.7, reading the frame back 0.15.
+
+**macOS full screen is granted from the Dock's Space only.** A test window was asked to toggle full screen
+(`-[NSWindow toggleFullScreen:]`) from five places: on the Dock's current desktop, it works; on a Space made
+through the bridge, drawn, nothing happens; the same with that Space made current, nothing; on another of the
+Dock's own desktops, drawn and made current behind the Dock's back, nothing; on that desktop merely drawn,
+nothing. No full-screen Space appears even for a moment (the Space list was read every half millisecond), so
+a refused request cannot be seen from outside. With the window on the Dock's desktop and a made Space current
+it works: the full-screen Space is there after 200 ms and current after 770, and on the way out the window is
+back on the Dock's desktop, which the Dock makes current. Hence the focused window is kept on the Dock's Space.
+
+**The three window managers with the stopwatch put right** (`Benchmarks/results/stages-2`; median ms, n = 20 to
+40 a row; AeroSpace 0.21.3 and upstream dinky 0.31 measured 30 minutes before ring in the same session; "ring,
+6 Dec" is the installed build of the day before, measured the same evening):
+
+| | ring | ring, 6 Dec | AeroSpace | dinky 0.31 |
+|---|---|---|---|---|
+| Workspace switch, 2 windows each, by key | 7.5 | 10.4 | 23.9 | 46.7 |
+| Workspace switch, 6 windows each, by key | 8.5 | 20.7 | 46.2 | 57.2 |
+| Workspace switch, 2 windows each, by command | 11.4 | 19.7 | 27.9 | 51.1 |
+| Workspace switch, 6 windows each, by command | 12.7 | 26.3 | 41.5 | 61.0 |
+| Focus the next window, by key | 6.6 | 6.2 | 9.4 | 8.6 |
+| Focus the next window, by command | 6.6 | 14.0 | 17.2 | 15.7 |
+| Swap two windows, by command | 13.6 | 20.9 | 27.9 | 22.4 |
+| Send a window to another workspace | 35.4 | 41.1 | 35.7 | 40.0 |
+| Bring a window from another workspace | 38.8 | 47.9 | 38.3 | 40.0 |
+| New window: on screen to tiled | 28.0 | 30.6 | 48.2 | 9.3 |
+| Closed window: gone to reflowed | 27.4 | 31.0 | 31.2 | 11.8 |
+| Start: launch to windows tiled | 233 | 240 | 326 | 198 |
+| Query all windows from the command line | 2.2 | 6.4 | 11.4 | 15.7 |
+
+A switch is a time until WindowServer has finished everything the switch asked of it, focus included; the
+slides themselves are done about 2 ms after the key. Before the focused window was kept on the Dock's Space
+the same build measured 5.4 and 6.0 ms by key for two and six windows (`Benchmarks/results/stages-1`): taking
+that one window off the Dock's Space first costs 2 to 3 ms of a switch from a workspace one has rested on, and
+nothing when flipping through workspaces faster than four a second. ring's own code is under a millisecond of
+any row; a trace of a switch reads tap 0.15, command 0.1, layout 0.15, Spaces 0.2, then 4 to 8 ms inside the
+focus request waiting for WindowServer.
+
+Not improved, and where the time is: a new or closed window is tiled 27 ms after it appears where upstream
+dinky takes 9 to 12, and sending a window to another workspace takes 35 to 39 ms for all three. Both are
+dominated by asking the app what its window is and by Accessibility frame writes, which this pass did not
+touch.

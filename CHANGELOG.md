@@ -2,9 +2,67 @@
 
 ## Unreleased
 
-### Fixes
+dinky is rebuilt from the ground up as an i3-style window manager and renamed **ring**. Nothing of the old
+layouts, commands or config format remains; read the [introduction](https://github.com/1knth/Dinky/blob/main/docs/index.md)
+first.
 
-- Workspace switching uses legacy gestures before macOS 27 and augmented gestures on macOS 27+.
+**Upgrading:** the app is now `ring.app` (bundle id `com.knth.ring`, so Accessibility is asked for again), the
+command line is `ring` and `ring-msg`, the log is `~/Library/Logs/ring.log` and saved state lives in
+`~/Library/Application Support/ring`. The config moves from `~/.config/dinky/dinky.toml` (TOML) to
+`~/.config/ring/config` (i3's format). The old file is not read and not deleted. Bars and scripts that called
+`dinky list-workspaces`, `dinky list-windows` or `dinky workspace <n>` work as `ring list-workspaces` and so
+on; everything else on the command line is now i3's command language and `ring msg`. Environment variables
+that started with `DINKY` start with `RING` (`RINGSOCK`, `RING_WORKSPACE`, ...).
+
+### The model
+
+- Windows live in i3's container tree: outputs, workspaces, split containers (`splith`, `splitv`), `tabbed`
+  and `stacking` containers, floating windows, a scratchpad, marks. Workspaces are named and exist while
+  they hold a window.
+- The dwindle, fixed, scrolling and master workspace layouts and the accordion are gone. `layout stacking`
+  and `layout tabbed` take the accordion's place.
+
+### Workspaces
+
+- A workspace switch no longer goes through the Dock, so it has no animation and takes a few milliseconds
+  however many windows are involved. Each workspace with windows is on a Space of its own that ring makes
+  and removes as workspaces come and go; a switch slides one off the screen and the other into place, and
+  no app is asked. Mission Control does not show these Spaces.
+- `exit` brings every window back to the desktop the Dock is on and removes the Spaces ring made.
+- Where macOS does not allow that, hidden windows are kept together on one hidden Space, or failing that
+  parked at the corner of the display (`hide_method`).
+- Hidden workspaces are laid out too, so a workspace is already arranged when it comes on screen.
+- A minimized or hidden window comes back where it was, as it was: tiled or floating, in the scratchpad or
+  not, with its marks and border.
+
+### Commands, config and IPC
+
+- The commands are i3's: `focus`, `move`, `split`, `layout`, `workspace`, `floating`, `fullscreen`, `resize`,
+  `scratchpad show`, `mark`, `kill`, `mode`, criteria in `[...]` and the rest.
+- The config file is i3's format: `bindsym`, `mode`, `for_window`, `assign`, `gaps`, `client.*` colours,
+  `set`, `include`. `Mod1` is Option, `Mod4` is Command.
+- The socket speaks i3's IPC protocol, with `workspace`, `window`, `output`, `mode`, `binding`, `shutdown`
+  and `tick` events. `ring msg` is `i3-msg`.
+- New `on <event> exec <command>` runs a shell command on an IPC event, in place of `[hooks]`.
+- New `ring --replace` starts ring in place of the one that is running. The layout is kept and no window
+  moves, so a new build can take over from the old one.
+- New `output <name> reserve top|right|bottom|left <px>` keeps room for a bar, in place of per-display
+  outer gaps.
+- New `tab_bars no` stops drawing the titles of tabbed and stacked containers, so a bar can show the tabs
+  instead. Their windows fill the container and get a border on every side.
+
+### Focus
+
+- Tiled windows are focused without being raised, so floating windows stay above them.
+- When the focused window closes, focus goes to the window that had it before on the same workspace.
+- An app that activates a window on a hidden workspace by itself marks it urgent instead of pulling you
+  there; a switch you make with Cmd-Tab, the Dock or a click is followed.
+
+### Removed
+
+- Automatic updates through Sparkle and the Homebrew cask. Build from source.
+- Animations, the trackpad swipe, drag placeholders, learned minimum sizes, `follow-space-order`,
+  `instant-switch` and the TOML schema.
 
 ## 0.24
 

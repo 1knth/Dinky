@@ -1,171 +1,198 @@
 ---
 layout: default
 title: Commands
-description: dinky commands, the command line and socket, and scripting a bar.
+description: i3's commands, criteria, the ring command line and the IPC socket.
 permalink: /commands/
 ---
 
 # Commands
 
-Key bindings, `dinky <command>` and the menu share one vocabulary. `dinky help`
-prints it.
-
-<div class="wide-table" markdown="1">
-
-| Command | |
-|---|---|
-| `workspace <n\|prev\|next>` | Show a workspace and focus its display. `prev`/`next` step through the focused display's and don't wrap. |
-| `workspace-back-and-forth` | Switch to the previous workspace. |
-| `move-window-to-workspace <n\|prev\|next> [--follow]` | Move the focused window, and with `--follow` go too. |
-| `move-window-to-display <next\|prev> [--follow]` | Move the focused window to another display's workspace. |
-| `focus <left\|down\|up\|right> [--boundaries <b>] [--boundaries-action <a>]` | Focus the nearest window. `--boundaries` is `workspace` (default) or `all-monitors-outer-frame`, which continues onto the next display. `--boundaries-action` is `stop` (default), `fail`, `wrap-around-the-workspace` (`--wrap-around`) or `wrap-around-all-monitors`, which needs `all-monitors-outer-frame`. |
-| `focus-monitor <left\|down\|up\|right\|next\|prev\|n>` | Focus a display. |
-| `move <left\|down\|up\|right>` | Move the focused window in the tree. |
-| `join-with <left\|down\|up\|right>` | Put the focused window and its neighbour in a new container. |
-| `resize <smart\|width\|height> <+n\|-n>` | Resize by n points. |
-| `layout <tiles\|accordion\|horizontal\|vertical\|auto\|h_tiles\|v_tiles\|h_accordion\|v_accordion\|floating\|tiling>...` | Set the layout of the focused window's container, or float/tile the window. In a [master layout](configuration.md#master) the container is the stack, in a [scrolling layout](configuration.md#scrolling) the window's column. Given several, applies the one after the current one, so `layout floating tiling` and `layout tiles accordion` toggle. Acts on the focused window, tiling it first if it floats, so it does nothing on an empty workspace. |
-| `workspace-layout <dwindle\|master\|scrolling>...` | Switch the focused window's workspace to its tree (`dwindle`, as its config gives it), to [master](configuration.md#master) with the focused window as the master, or to [scrolling](configuration.md#scrolling). The switch holds until the next. Given several, applies the one after the current one, so `workspace-layout dwindle master` toggles and `workspace-layout dwindle master scrolling` cycles. |
-| `fullscreen` | Toggle filling the workspace (not macOS full screen). [`fullscreen-width`](configuration.md#top-level) narrows and centres it. |
-| `flatten-workspace-tree` | Put every window back into the workspace's layout, in order, undoing tree edits. A scrolling workspace keeps its column widths. |
-| `balance-sizes` | Give every window an equal share. |
-| `swap-with-master` | In a [master layout](configuration.md#master), swap the focused window with the master, or the master with the top of the stack. |
-| `retile` | Re-read windows and re-apply every layout. |
-| `clear-minimum-sizes` | Forget the minimum window sizes learned for every app and re-apply every layout. |
-| `mode <name>` | Switch binding mode. |
-| `reload-config` | Reload the config. |
-| `enable <on\|off\|toggle>` | Turn dinky on or off. Off restores windows, takes their borders away and turns key bindings off too, so turn it back on from the menu or with `dinky enable on`. While off, dinky leaves new windows, `[[rules]]`, Spaces and workspaces alone; turning it on tiles what opened meanwhile, where it is. |
-| `list-workspaces`, `list-windows`, `list-monitors`, `list-displays`, `list-modes` | See [Scripting](#scripting). `list-displays` = `list-monitors`. |
-| `debug-state` | Tiling state as JSON, for bug reports. |
-| `exec-and-forget <shell command>` | Run with `/bin/sh -c` without waiting. Output goes to the log. |
-
-</div>
-
-Workspaces are numbered across displays; see
-[`[workspace-to-display]`](configuration.md#workspace-to-display). A full-screen
-app's Space has no number, nor does the Space of a display without workspaces.
-
-## Command line
-
-The app binary is the CLI. `dinky <command>` sends a command to the running app
-and exits 1 on errors or when it isn't running. A command with nothing to do
-succeeds: `move left` on a window already at the left edge prints
-`move left: nothing to do` and exits 0, as `workspace 1` does on workspace 1.
-CLI-only commands:
-
-| Command | |
-|---|---|
-| `app` | Run the app in the foreground, logging to the terminal. |
-| `doctor [--config <path>]` | Check the config and macOS settings, and that no other tiling window manager is running. |
-| `recover` | Ask the running app to restore windows a crashed session left tiled. |
-| `debug events\|windows` | Print window events or windows, without the app. |
-| `version`, `-v`, `--version` | Print the version and build number. |
-
-The log is `~/Library/Logs/dinky.log`; attach it to bug reports.
-
-Scripts can skip the CLI and talk to the socket: one command per connection,
-answered with `ok` or `error` and the reply.
+Commands are [i3's](https://i3wm.org/docs/userguide.html#list_of_commands). They run from key bindings,
+from `for_window` rules, from the command line and over the socket.
 
 ```sh
-printf 'workspace 2\n' | nc -U "$TMPDIR/dinky.sock"
+ring workspace 3                      # the same as: ring msg workspace 3
+ring 'split v; exec open -a Notes'
+ring '[class="Safari"] focus'
 ```
 
-Requests are UTF-8, up to 1 MiB, and may contain newlines. After writing the
-request, close the connection's writing half (`shutdown(SHUT_WR)`) and read the
-reply until EOF. The CLI and macOS `nc` do this automatically. A newline alone
-does not finish a request. The app rejects an incomplete request after two seconds
-without incoming data, or an oversized or invalid UTF-8 request, without running it.
+`;` separates commands. `,` separates commands that share the criteria in front. A command without
+criteria acts on the focused container. `ring -C` checks a config file, including that every bound key
+exists on the keyboard layout in use.
 
-**Upgrading raw clients from 0.23:** sending a newline and waiting is no longer
-enough; half-close the writing side to submit the command. The normal CLI and
-macOS `nc` already do this.
+## Criteria
 
-The CLI also rejects replies over 1 MiB (including the status header), invalid
-UTF-8 replies and transport failures rather than printing partial output. The
-command may already have run when receiving its reply fails. Narrow large list
-queries with filters or `--format`, or use a raw socket client for larger replies.
+`[key=value ...]` picks the windows a command acts on. Every condition has to match. Values are regular
+expressions, and `__focused__` stands for the focused window's value. In the config file write a regex
+backslash once (`"^com\.apple\.Safari$"`), as in i3.
 
-## Recovery
+| Key | Matches |
+|---|---|
+| `class` | the app's name: `Safari`, `Ghostty` |
+| `instance`, `app_id` | the app's bundle identifier: `com.apple.Safari` |
+| `title` | the window's title |
+| `window_role` | the Accessibility subrole: `AXStandardWindow`, `AXDialog` |
+| `window_type` | `normal`, `dialog`, `utility`, `popup_menu` |
+| `workspace` | the name of the window's workspace |
+| `con_mark` | a mark on the container |
+| `con_id` | the container's id, as `GET_TREE` reports it |
+| `id` | the WindowServer window number |
+| `pid` | the app's process id |
+| `urgent` | `latest` or `oldest` urgent window |
+| `floating`, `tiling`, `floating_from`, `tiling_from` | by state, and by who set it (`auto` or `user`) |
+| `all` | every window |
 
-dinky journals each window's original frame and Space before tiling it. `enable
-off`, quitting, `kill` and logging out put them all back. A window that can't
-be put back (display gone, app not answering) stays journaled and is tried again
-by the next disable, quit or `dinky recover`, unless you move it first. After a
-crash, the menu offers to restore them (or `dinky recover`); dinky stays off
-until `dinky enable on`.
+## Focus
 
-While Mission Control or App Exposé is detected, automatic layout writes,
-animations and restacking pause. Visible workspaces apply their pending layout
-when the overview closes; hidden workspaces wait until shown. Disabling or
-quitting still restores the original windows during overview.
+| Command | |
+|---|---|
+| `focus left\|right\|up\|down` | the neighbour in that direction, across displays at the edge |
+| `focus parent`, `focus child` | up and down the tree |
+| `focus next\|prev [sibling]` | the next container in the tree order |
+| `focus floating\|tiling\|mode_toggle` | between the floating and tiled windows of the workspace |
+| `focus output left\|right\|up\|down\|next\|prev\|primary\|<name>` | another display |
+| `[criteria] focus` | a matching window, on whatever workspace it is |
 
-## Scripting
+## Moving
 
-The queries follow [AeroSpace](https://nikitabobko.github.io/AeroSpace/commands)'s
-names, flags and output, so most AeroSpace bar scripts work by swapping the
-command name.
+| Command | |
+|---|---|
+| `move left\|right\|up\|down [<px>]` | in the tree when tiled, by pixels when floating |
+| `move [container] [to] workspace <name>\|number <n>\|next\|prev\|back_and_forth\|current` | |
+| `move [container] [to] output <output>` | |
+| `move workspace to output <output>` | the whole workspace |
+| `move [container] [to] mark <mark>` | next to the marked container |
+| `move [absolute] position <x> <y>`, `move position center\|mouse` | floating windows. As in i3 the numbers are screen coordinates, and `absolute position center` is the middle of all displays |
+| `move scratchpad`, `scratchpad show` | see [the scratchpad](concepts.md#the-scratchpad) |
+| `swap container with id\|con_id\|mark <value>` | trade places with another container |
 
-<div class="wide-table" markdown="1">
+## Layout
 
-| Query | Flags | Default format |
-|---|---|---|
-| `list-workspaces` | `--all`, `--focused`, `--monitor <focused\|all\|n>...`, `--visible [no]`, `--empty [no]`, `--format` | `%{workspace}` |
-| `list-windows` | `--all`, `--focused`, `--monitor <focused\|all\|n>...`, `--workspace <focused\|visible\|n>...`, `--app-bundle-id <id>` (or `--app-id`), `--format` | `%{window-id}%{right-padding} \| %{app-name}%{right-padding} \| %{window-title}` |
-| `list-monitors` | `--focused [no]`, `--format` | `%{monitor-id}%{right-padding} \| %{monitor-name}` |
-| `list-modes` | `--current` | Mode names, `main` first |
+| Command | |
+|---|---|
+| `split h\|v\|toggle` | put the focused container in a new split |
+| `layout default\|splith\|splitv\|tabbed\|stacking` | the layout of the focused container's parent |
+| `layout toggle [split\|all]`, `layout toggle <layout> <layout>...` | |
+| `floating enable\|disable\|toggle` | |
+| `fullscreen enable\|disable\|toggle [global]` | |
+| `sticky enable\|disable\|toggle` | keep a floating window on screen across workspaces |
+| `resize grow\|shrink width\|height\|left\|right\|up\|down [<px> px] [or <ppt> ppt]` | |
+| `resize set [width] <n> [px\|ppt] [height] <n> [px\|ppt]` | |
+| `border normal\|pixel\|none\|toggle [<px>]` | |
+| `gaps inner\|outer\|horizontal\|vertical\|top\|right\|bottom\|left current\|all set\|plus\|minus\|toggle <px>` | |
+| `title_format <format>` | `%title`, `%class`, `%instance` |
 
-</div>
+## Workspaces
 
-Without a display flag, `list-workspaces` and `list-windows` cover the focused
-display; `list-monitors` lists every display. `list-windows` leaves out windows
-an app has hidden rather than closed, such as a settings window closed with
-Cmd-W that the app keeps around. Format variables:
+| Command | |
+|---|---|
+| `workspace <name>`, `workspace number <n>` | go there, creating it if needed |
+| `workspace next\|prev\|next_on_output\|prev_on_output` | |
+| `workspace back_and_forth` | the one you came from |
+| `rename workspace [<old>] to <new>` | |
 
-- `%{right-padding}`, `%{newline}`, `%{tab}`
-- Workspaces: `workspace`, `workspace-is-focused`, `workspace-is-visible`,
-  `workspace-layout` (`dwindle`, `fixed`, `master` or `scrolling`, empty on a
-  full-screen Space), `monitor-id`, `monitor-name`, `monitor-is-main`
-- Windows: `window-id`, `window-title`, `window-identifier`, `window-layout`,
-  `window-parent-container-layout`, `window-is-floating`,
-  `window-is-fullscreen`, `app-name`, `app-bundle-id`, `app-pid`, and the
-  workspace variables
+## Windows and marks
 
-`%{monitor-is-main}` tells a bar which workspaces are on the side display.
+| Command | |
+|---|---|
+| `kill` | close the window, as its close button does |
+| `mark [--add\|--replace] [--toggle] <mark>`, `unmark [<mark>]` | name a container; `[con_mark="x"] focus` finds it |
 
-### SketchyBar
+## ring itself
 
-Drive a bar from the config's [hooks](configuration.md#hooks):
+| Command | |
+|---|---|
+| `exec [--no-startup-id] <command>` | run a shell command |
+| `mode <name>` | switch the binding mode |
+| `reload` | read the config again |
+| `restart` | restart ring in place, keeping the layout |
+| `exit` | quit: every hidden window comes back first |
+| `nop [<comment>]` | do nothing; useful to swallow a key |
 
-```toml
-[hooks]
-startup = ['exec-and-forget brew services restart sketchybar']
-workspace-changing = ['exec-and-forget sketchybar --trigger workspace_changing DINKY_DISPLAY=$DINKY_DISPLAY DINKY_WORKSPACE=$DINKY_WORKSPACE']
-workspace-changed = ['exec-and-forget sketchybar --trigger workspace_change WORKSPACE=$DINKY_WORKSPACE']
-focus-changed = ['exec-and-forget sketchybar --trigger focus_changed']
-mode-changed = ['exec-and-forget sketchybar --trigger mode_changed MODE=$DINKY_MODE']
+`open` and `append_layout` are not supported and say so. `title_window_icon`, `shmlog` and `bar` commands
+are accepted so that configs written for i3 run; ring's title bars carry no icons and it draws no bar.
+
+## The command line
+
+```
+ring                      start the window manager
+ring --replace            start it in place of the ring that is running
+ring <command>            send a command to the running ring
+ring msg [-t <type>] [-q] [-m] [-r] [-s <socket>] [<message>]
+ring list-workspaces | list-windows | list-outputs [options]
+ring doctor               check the config, permissions and private APIs
+ring -C [-c <file>]       check a config file
+ring --get-socketpath
+ring --version
 ```
 
-The workspace hooks set `DINKY_WORKSPACE` (empty on a full-screen Space),
-`DINKY_PREV_WORKSPACE` and `DINKY_DISPLAY` (1-based). `workspace-changing`
-fires only for dinky's own switches, so draw the target there and the real
-state on `workspace-changed`, which always follows. `mode-changed` sets
-`DINKY_MODE` and `DINKY_PREV_MODE`; `dinky list-modes --current` prints the
-mode at any time. `exec-and-forget` has `dinky` and Homebrew on `PATH`.
+`ring --replace` takes over from a ring that is already running, as `i3 --replace` does. The running one
+saves the layout and lets go without moving a window, and the new one carries on from there. It is how a new
+build takes the place of the old one: `open -a ring --args --replace`.
 
-With `follow-space-order`, renumbering can send `workspace-changed` with equal
-`DINKY_WORKSPACE` and `DINKY_PREV_WORKSPACE`: the workspace contents changed even
-though the visible number did not. Bars should still refresh on that notification.
-See [hooks](configuration.md#hooks) for switch settlement and renumbering behavior.
+`ring msg` is `i3-msg`: `-t` is `command` (the default), `get_workspaces`, `get_outputs`, `get_tree`,
+`get_marks`, `get_bar_config`, `get_version`, `get_binding_modes`, `get_config`, `get_binding_state`,
+`send_tick` or `subscribe`; `-m` keeps printing events. It exits with 2 when a command failed.
 
-### Docking
-
-For a workspace's layout per display, use
-[`[workspace.<number>.display.<pattern>]`](configuration.md#workspacenumberdisplaypattern).
-For anything else, `display-changed` runs once the workspaces have moved after
-a display connects or disconnects. It sets `DINKY_DISPLAYS` and
-`DINKY_PREV_DISPLAYS`, the number of displays now and before;
-`dinky list-monitors` names them.
-
-```toml
-[hooks]
-display-changed = ['exec-and-forget [ "$DINKY_DISPLAYS" = 1 ] && ~/bin/laptop-mode.sh || ~/bin/desk-mode.sh']
+```sh
+ring msg -t get_workspaces | jq -r '.[] | select(.focused).name'
+ring msg -t subscribe -m '["workspace","mode"]'
 ```
+
+`ring-msg`, beside `ring` in the app (`ring.app/Contents/MacOS/ring-msg`), is the same client as a small
+program of its own: the same options, output and exit status. It starts in about a millisecond where `ring`
+takes five, so it is the one to call from a script, a bar or a hotkey daemon that runs a command per key press.
+
+```sh
+ring-msg workspace number 3
+```
+
+### Lists
+
+The `list-*` commands print one line per row for shell scripts, from the same data as the JSON replies.
+
+```sh
+ring list-workspaces --all                              # every workspace, also empty ones your bindings name
+ring list-workspaces --focused
+ring list-windows --workspace 3 --format '%{app-name}'
+ring list-windows --focused --format '%{workspace}%{tab}%{app-bundle-id}'
+ring list-outputs
+```
+
+`--format` takes text with `%{variable}` in it; `%{tab}` and `%{newline}` are those characters and
+`%{right-padding}` aligns columns.
+
+| | Variables |
+|---|---|
+| `list-workspaces` | `workspace` `workspace-number` `workspace-is-focused` `workspace-is-visible` `workspace-is-urgent` `workspace-is-empty` `output` |
+| `list-windows` | `window-id` `window-title` `window-role` `window-marks` `window-is-focused` `window-is-floating` `window-is-fullscreen` `window-is-urgent` `window-layout` `con-id` `app-name` `app-bundle-id` `app-pid` and the workspace variables |
+| `list-outputs` | `output` `output-is-primary` `output-is-focused` `workspace` `x` `y` `width` `height` |
+
+Filters: `--all`, `--focused`, `--visible`, `--output <name>`, `--empty yes|no` for workspaces;
+`--focused`, `--workspace <name>|focused|visible`, `--output <name>`, `--app-id <bundle-id>`,
+`--scratchpad` for windows.
+
+## The socket
+
+ring listens on a Unix socket and speaks [i3's IPC protocol](https://i3wm.org/docs/ipc.html). The path is
+printed by `ring --get-socketpath` and is in `$I3SOCK` and `$RINGSOCK` for everything ring starts, so
+i3 IPC libraries such as i3ipc-python connect without changes.
+
+Requests: `RUN_COMMAND`, `GET_WORKSPACES`, `SUBSCRIBE`, `GET_OUTPUTS`, `GET_TREE`, `GET_MARKS`,
+`GET_BAR_CONFIG`, `GET_VERSION`, `GET_BINDING_MODES`, `GET_CONFIG`, `SEND_TICK`, `SYNC`,
+`GET_BINDING_STATE`.
+
+### Events
+
+| Event | `change` |
+|---|---|
+| `workspace` | `init`, `empty`, `focus`, `move`, `rename`, `urgent`, `reload` |
+| `window` | `new`, `close`, `focus`, `title`, `fullscreen_mode`, `move`, `floating`, `urgent`, `mark` |
+| `output` | `unspecified` |
+| `mode` | the mode's name |
+| `binding` | `run` |
+| `shutdown` | `restart`, `exit` |
+| `tick` | |
+
+In the tree, a window node has i3's `window_properties` (`class`, `instance`, `title`, `window_role`) and
+two fields of ring's own, `app_id` and `pid`. `window` is the WindowServer window number.

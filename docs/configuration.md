@@ -1,697 +1,232 @@
 ---
 layout: default
 title: Configuration
-description: dinky's TOML config, every key and its default, and the key syntax.
+description: The config file is i3's format. Every directive ring reads, and the few of its own.
 permalink: /configuration/
 ---
 
 # Configuration
 
-`~/.config/dinky/dinky.toml`, written on first run and reloaded on save. A
-symlink is followed, and replacing the link reloads too; a link to a missing
-file is left alone, with the read error shown in the menu.
+ring reads `~/.config/ring/config` (or `$XDG_CONFIG_HOME/ring/config`), in [i3's config
+format](https://i3wm.org/docs/userguide.html#configuring). The first run writes a default one. `ring -c
+<file>` uses another file.
 
-- Every key is optional; a missing key keeps the default below. Without
-  `[mode.main]` there are no bindings, without `[[rules]]` no rules.
-- Unknown keys are errors. A broken config does not load: the previous one
-  stays and the error shows in the menu.
-- `dinky doctor [--config <path>]` also checks commands, modes and key names.
-- The [JSON Schema](schemas/dinky.json) gives completion in editors that read
-  Taplo's `#:schema` line, such as Zed or VS Code with Even Better TOML.
+- `reload` reads the file again. `restart` restarts ring and keeps the layout.
+- `ring -C` checks the file and prints every error with its line. A running ring that meets errors keeps
+  going with the lines it understood and shows a `!` in the menu bar.
+- One directive per line. `#` starts a comment, a trailing `\` continues a line.
 
-## Top level
+## Variables and includes
 
-<div class="wide-table" markdown="1">
-
-| Key | Default | |
-|---|---|---|
-| `start-at-login` | `true` | Register as a login item. |
-| `workspaces` | `5` | Workspaces across all displays, one native Space each. dinky creates and removes Spaces to match. |
-| `follow-space-order` | `false` | Set `true` to renumber workspaces when you reorder Spaces in Mission Control: on each display the leftmost Space becomes its lowest-numbered workspace, and windows stay where they are. Left `false`, a workspace keeps its number, and the next arrangement (a config reload, a display change, a Space removed) moves its windows back to that number's place. |
-| `default-layout` | `'tiles'` | `'tiles'` (the existing dwindle layout), `'dwindle'`, `'accordion'`, `'fixed'`, `'scrolling'`, or `'master'`. |
-| `default-tiling` | `true` | Set `false` to leave workspaces untiled unless overridden. |
-| `follow-app-activation` | `true` | Cmd-Tab and Dock clicks switch Spaces the fast way. Needs the macOS "switch to a Space with open windows" setting off. Write it as a [`[follow-app-activation]`](#follow-app-activation) table to leave some apps unfollowed. |
-| `float-windows-without-fullscreen` | `true` | Float windows that can't go full screen, such as Finder's copy progress, About This Mac and Calculator. Terminals and editors that can hide their title bar still tile. A `layout tiling` rule tiles a window anyway. |
-| `fullscreen-width` | `1.0` | The share of the width, inside the outer gaps, that a `fullscreen` window takes, centred. A window alone on a workspace takes it too unless `lone-window-width` is set. `0.1` to `1`. [`[display.<pattern>]`](#displaypattern) and [`[workspace.<number>]`](#workspacenumber) override it. |
-| `lone-window-width` | resolved `fullscreen-width` | The centred width of a window alone on a workspace, independently of `fullscreen`. `0.1` to `1`. Resolves from the workspace's tables, then the most specific matching display override, then the top level. If unset at every level, uses the resolved `fullscreen-width`. |
-
-</div>
-
-`follow-space-order` follows reordering **within each display**. Display assignments in
-`[workspace-to-display]` still win: dragging a Space onto another display does not reassign
-its workspace, and the next arrangement returns its windows to the configured display.
-Numbers are positional when following the Space order: `[workspace.2]` settings and commands
-or rules targeting workspace 2 apply to the newly numbered workspace 2, not to the Space
-that previously held that number. Enabling the option with `reload-config` also adopts
-the current order.
-
-## `[follow-app-activation]`
-
-The table form of `follow-app-activation`, in place of the top-level line.
-Following works only while dinky is running and enabled. Turning it off does
-not restore macOS's persistent Space-switching preference; see
-[First run](index.md#first-run) to restore switching without dinky.
-
-<div class="wide-table" markdown="1">
-
-| Key | Default | |
-|---|---|---|
-| `enabled` | `true` | The same as `follow-app-activation = true`. |
-| `exclude-apps` | `[]` | Bundle IDs whose activation is not followed, such as a menu bar app whose popover counts as a window. |
-
-</div>
-
-## `[workspace.<number>]`
-
-Override the top-level `default-tiling` and `default-layout` for a globally
-numbered workspace.
-
-<div class="wide-table" markdown="1">
-
-| Key | Default | |
-|---|---|---|
-| `tiling` | `default-tiling` | Whether the workspace tiles. |
-| `layout` | `default-layout` | Its layout, with the same values. |
-| `columns`, `rows` | `1` | A fixed layout's template. |
-| `expand` | `'columns'` | What a fixed layout does when every cell is taken. |
-| `fullscreen-width` | top-level `fullscreen-width` | The share of the width a `fullscreen` window takes on this workspace, over the top-level and display values. Lone windows use it unless `lone-window-width` is set. |
-| `lone-window-width` | display or top-level `lone-window-width`, else resolved `fullscreen-width` | The centred width of a lone window on this workspace, over the top-level and display values. |
-
-</div>
-
- `layout = 'fixed'` reserves every cell in its template from the start.
-`rows` and `columns` each default to `1`; with two columns and three rows, one
-window occupies one sixth of the workspace, and an empty cell stays empty when
-another window closes. New windows fill holes first, left to right, top to bottom.
-
-When all cells are occupied, `expand` chooses what happens next: `'columns'`
-(default) adds a column, `'rows'` adds a row, or `'accordion'` stacks overflow
-windows in the last cell. Expansion resizes existing cells but does not rearrange
-their positions. An overflow row or column disappears once empty; reserved
-template cells remain. A tree command can still edit the layout; if it changes the
-template structure, new windows split the focused tile instead of resetting
-those edits. Changing template settings in the config rebuilds the tree once.
-
-For example, to tile only workspace 2 (and send new Ghostty windows there using a rule):
-
-```toml
-default-tiling = false
-
-[workspace.2]
-tiling = true
-layout = 'fixed'
-columns = 2
-rows = 3
-# expand = 'columns' # or 'rows' or 'accordion'
-
-[[rules]]
-app-id = 'com.mitchellh.ghostty'
-run = 'move-window-to-workspace 2'
+```
+set $mod Mod1
+set $term open -na Ghostty
+include ~/.config/ring/config.d/*.conf
 ```
 
-### `[workspace.<number>.display.<pattern>]`
+`set` defines a variable that is replaced, as text, in every later line. `include` reads other files
+(relative paths start at the including file's directory, `~` and glob patterns work).
 
-The workspace's settings while it is on one display, with the
-[display patterns](#workspace-to-display). It takes the same keys; the ones
-left out come from the workspace's own table. When several patterns match,
-the most specific wins, as in [`[display.<pattern>]`](#displaypattern).
+## Key bindings
 
-When a workspace moves to a display with other settings, as when you dock or
-undock, its tree is rebuilt once in the new layout, keeping the windows'
-order and focus.
-
-```toml
-[workspace.2]           # two columns on the ultrawide
-layout = 'fixed'
-columns = 2
-
-[workspace.2.display.built-in]   # an accordion on the laptop screen
-layout = 'accordion'
+```
+bindsym $mod+Return exec $term
+bindsym $mod+Shift+q kill
+bindsym --release $mod+x exec screencapture -ic
+bindcode $mod+50 workspace back_and_forth
 ```
 
-`rows`, `columns`, and `expand` are only allowed with a fixed layout; with any
-other they are a config error. `layout = 'accordion'`
-remains available; conceptually it resembles a 1×1 fixed template with accordion
-overflow, but keeps the existing accordion orientation behavior. Workspace
-numbering starts at 1.
+`bindsym <modifiers>+<key> <command>`. Several commands go on one line separated by `;`.
 
-## Scrolling
-
-`layout = 'scrolling'` lays a workspace out as a row of columns that runs past
-the edges of the display, as niri and Hyprland's scrolling layout do. Each new
-window opens as a column right of the focused one, `column-width` wide whatever
-the number of columns. A lone column fills the display; columns that fit are
-centred; focusing a column scrolls just far enough to show it whole.
-
-macOS can't hide part of another app's window, so a column scrolled out of view
-is parked: it hangs off the display edge with a sliver of at least 25 points
-left on, an inner gap from the columns in view. Where another display sits beyond that edge, the column stops
-at the border instead and waits behind the columns in view.
-
-Commands work on columns. `focus left` and `right` move between columns, `up`
-and `down` within one. `move left` and `right` swap the column with its
-neighbour, or take a window that shares its column out into a new column.
-`join-with left` and `right` put the window into the neighbouring column.
-`resize width` (and `smart`) changes the column's width, `resize height` the
-window's share of its column; `balance-sizes` resets them all. Hover focus
-leaves columns that are not wholly in view alone; a click scrolls to them.
-
-```toml
-[workspace.1]
-layout = 'scrolling'
-```
-
-`workspace-layout scrolling` switches the focused window's workspace to
-scrolling on the fly, and `workspace-layout dwindle` switches it back to its
-tree. The switch holds until you switch again, so
-`workspace-layout dwindle scrolling` toggles. In a scrolling workspace,
-`layout tiles` and `layout accordion` set the focused window's column, so they
-do nothing while it holds one window.
-
-## `[scrolling]`
-
-<div class="wide-table" markdown="1">
-
-| Key | Default | |
-|---|---|---|
-| `column-width` | `0.49` | A new column's width, as a share of the display inside the outer gaps, from `0.1` to `1`. Omarchy's `0.49` fits two columns side by side. |
-
-</div>
-
-## Master
-
-`layout = 'master'` gives one window, the master, a share of the display on one
-side and stacks the others beside it, as Hyprland's master layout does. The
-first window fills the display alone; the second opens the stack and later ones
-join its bottom. When the master closes, the top of the stack takes its place;
-when the stack empties, the master fills the display again.
-
-With `side = 'center'`, the second stacked window moves the master to the
-middle of the display and opens a stack on its left. Later windows join the
-shorter stack, the right one on a tie, so they alternate right and left; when
-one closes, the bottom of the longer stack moves over to keep them even, with
-any extra window on the right. Flattening or switching sides and back preserves
-this arrangement. With one window stacked, the master takes the left, as Hyprland's does. `layout`
-changes both stacks. With the master focused, `swap-with-master` trades it with
-the top of the right stack; with a stacked window focused, that window swaps
-with the master. `resize width` on the master widens it evenly into both stacks.
-
-A workspace that switches to the master layout, such as after you change its
-`layout`, makes the focused window the master and stacks the others beside it
-in their order: as an accordion if most of them were in one, else as tiles.
-
-`layout tiles` and `layout accordion` switch the stack between tiles and an
-accordion running top to bottom, whichever window is focused, so
-`layout tiles accordion` toggles it. The stack keeps its mode while it is
-closed.
-
-`workspace-layout master` switches the focused window's workspace to the master
-layout on the fly, and `workspace-layout dwindle` switches it back to its tree:
-the one its config gives it, or tiles. The windows keep the stack's mode, so an
-accordion stack comes back as an accordion whatever the config says. The switch
-holds until you switch again, so `workspace-layout dwindle master` toggles.
-
-`swap-with-master` swaps the focused window with the master, or the master with
-the top of the stack. `move` swaps the focused window with its neighbour, so the
-master and the stack keep their places. `resize width` changes the master's share, `resize height`
-a window's share of the stack, and `balance-sizes` gives the master its `size`
-back and the stack equal shares. A command that changes the shape, such as
-`join-with`, leaves the layout until `flatten-workspace-tree` rebuilds it, as
-with a fixed template.
-
-```toml
-[workspace.2]
-layout = 'master'
-```
-
-## `[master]`
-
-One table for every master workspace, on every display; a workspace can't have
-its own.
-
-<div class="wide-table" markdown="1">
-
-| Key | Default | |
-|---|---|---|
-| `size` | `0.6` | The master's share of the display inside the outer gaps while windows are stacked beside it, from `0.1` to `0.9`. Hyprland calls it `mfact`. It applies to a stack opened later and to `balance-sizes`. |
-| `side` | `'left'` | The side the master takes: `'left'`, `'right'` or `'center'`. The stack goes on the other; with `'center'`, for wide displays, the master takes the middle once two windows are stacked and they split between a stack on each side. Hyprland calls it `orientation`. |
-
-</div>
-
-## `[accordion]`
-
-<div class="wide-table" markdown="1">
-
-| Key | Default | |
-|---|---|---|
-| `padding` | `30` | Maximum points the neighbours peek out by; shrinks to leave window content in narrow containers and respect recorded window minima. |
-| `orientation` | `'auto'` | On switching to accordion, `'auto'` runs along the container's longer side; `'keep'` keeps its orientation. An orientation set with `layout` is always kept. |
-
-</div>
-
-## `[gaps]`
-
-<div class="wide-table" markdown="1">
-
-| Key | Default | |
-|---|---|---|
-| `inner` | `8` | Between windows. Or `{ horizontal = 8, vertical = 6 }`. |
-| `outer` | `8` | To the screen edge. Or `{ top = 44, bottom = 8, left = 8, right = 8 }`, or `outer.top = 44`. |
-
-</div>
-
-## `[workspace-to-display]`
-
-Which display a workspace lives on, by number. A display pattern is `main`,
-`secondary` (the other one, when there are two), or part of the name from
-`dinky list-displays`. A list tries each in turn. Unlisted workspaces, and
-listed ones whose display isn't connected, live on the main display.
-
-```toml
-[workspace-to-display]
-5 = 'secondary'         # on the side display while it's connected, else a normal workspace
-4 = ['dell', 'lg']
-```
-
-When a display comes or goes, dinky moves the workspace's windows, layout
-included, to a Space on its display and removes the Space left behind. Empty
-leftover Spaces are removed; ones with windows are left alone, unnumbered. A
-display with no workspaces keeps one unnumbered Space. Windows macOS piles onto
-another workspace when a display goes away, as around sleep, go back to their
-own workspace once the displays settle.
-
-## `[display.<pattern>]`
-
-Per-display `gaps`, `fullscreen-width` and `lone-window-width`, with the patterns above. Name
-patterns beat `main`/`secondary`; longer names beat shorter. A workspace's
-layout per display goes in
-[`[workspace.<number>.display.<pattern>]`](#workspacenumberdisplaypattern),
-and a width set there, or in `[workspace.<number>]`, beats the
-display's.
-
-```toml
-[display.main]          # the display with the bar
-gaps.outer.top = 44
-
-[display.'DELL U3421WE']   # an ultrawide: a fullscreen or lone window takes half the width, centred
-fullscreen-width = 0.55
-# lone-window-width = 0.75  # override only lone windows; fullscreen keeps its width
-```
-
-## `[borders]`
-
-<div class="wide-table" markdown="1">
-
-| Key | Default | |
-|---|---|---|
-| `enabled` | `true` | |
-| `width` | `4` | Points; may be fractional. |
-| `active-color` | `'#e1e3e4'` | `'#rrggbb'` or `'#rrggbbaa'`. |
-| `inactive-color` | `'#494d64'` | |
-| `order` | `'below'` | `'above'` draws a click-through ring over the window. |
-| `exclude-apps` | `[]` | Bundle IDs that get no border. |
-
-</div>
-
-## `[focus-follows-mouse]`
-
-<div class="wide-table" markdown="1">
-
-| Key | Default | |
-|---|---|---|
-| `enabled` | `false` | Focus the managed window the pointer rests on. Ignored while a button is down or a menu is open, and until the pointer moves to another window after Cmd-Tab or a Space change. |
-| `delay-ms` | `100` | How long the pointer must rest. |
-| `accordion-edges` | `true` | Resting on a peeking accordion edge focuses that window. |
-
-</div>
-
-## `[swipe]`
-
-With `enabled = true`, the trackpad swipe that switches Spaces also moves focus
-between a tiled workspace's windows: scrolling columns, accordion children or tiles.
-In `'instant'` mode on macOS before 27, dinky keeps the swipe from the Dock and
-switches Space only past the last window. In `'native'` mode, macOS receives the
-whole swipe: a short swipe can move focus, and a full, quick swipe can both move
-focus and switch Space, even before the last window.
-The swipe is whichever macOS uses to switch Spaces: three fingers, or four if
-**System Settings › Trackpad › More Gestures › Swipe between full-screen
-applications** says so. The swipe follows the content, as the Spaces do: move
-your fingers left to go to the window on the right.
-
-With `vertical = true`, swipes up and down also move focus between windows
-above and below. These always use native mode: a full, quick swipe can both
-move focus and open Mission Control or App Exposé, not just past the last window.
-To turn off the down swipe's App Exposé action, use **System
-Settings › Trackpad › More Gestures › App Exposé**. Mission Control keeps the
-swipe up.
-
-dinky reads the swipe from the Dock's private events, as it already switches
-Spaces with them, so a macOS update can break it. This feature is off by default.
-On macOS 27 and later, `'instant'` falls back to `'native'`: dinky does not suppress
-swipes with attached IOHID payloads. Each swipe moves at most one window.
-On a workspace with one window or none tiled, or while dinky is disabled, the
-swipe is macOS's own.
-
-<div class="wide-table" markdown="1">
-
-| Key | Default | |
-|---|---|---|
-| `enabled` | `false` | Sideways swipes focus the windows of tiled workspaces. |
-| `space-switch` | `'instant'` | Before macOS 27, `'instant'` keeps the swipe from macOS and switches Space past the last window once your fingers lift. `'native'` passes the whole swipe to macOS, so a full, quick swipe can both focus and switch Space. On macOS 27+, both settings use native mode. |
-| `vertical` | `false` | Swipes up and down focus the windows below and above too, before Mission Control and App Exposé. They always go the `'native'` way. |
-
-</div>
-
-## `[animations]`
-
-<div class="wide-table" markdown="1">
-
-| Key | Default | |
-|---|---|---|
-| `enabled` | `true` | Windows glide to their tiles instead of jumping. Off while macOS's Reduce Motion is on. |
-| `duration-ms` | `150` | Roughly how long a window takes to arrive, up to 1000. `0` jumps. |
-
-</div>
-
-Changes to a hidden workspace are placed without gliding when you next show it,
-including when you follow a window with `move-window-to-workspace --follow`.
-
-## `[drag]`
-
-Drag a tiled window's edge to resize it; the other tiles make room, and in the
-scrolling layout its column takes the new width. Drag the window itself and
-drop it on another tile to swap the two; dropped anywhere else, it goes back.
-With `split-trigger = 'hold'`, hold it still over a tile for `split-delay-ms`
-before dropping, or with a key like `split-trigger = 'ctrl'`, hold that key,
-and it splits that tile instead: the outline shrinks to the half the pointer is
-in, left, right, top or bottom, and the window lands there. The fixed, master
-and scrolling layouts only swap.
-While dinky is off, dragging neither swaps nor resizes tiles and shows no drop
-outlines.
-
-<div class="wide-table" markdown="1">
-
-| Key | Default | |
-|---|---|---|
-| `placeholders` | `true` | While you drag a tiled window, outline the tile it came from and the tile it will swap with. |
-| `split-trigger` | `'off'` | What makes a drop split the tile instead of swapping: `'hold'` to rest the pointer on it for `split-delay-ms`, or `'alt'`, `'ctrl'`, `'cmd'` or `'shift'` to hold that key. |
-| `split-delay-ms` | `500` | With `split-trigger = 'hold'`, how long the pointer must rest on the tile before the drop splits it. |
-
-</div>
-
-## `[modifiers]`
-
-Which key of each modifier pair a binding's modifier means. Limit `alt` to one
-side and the other Option key types special characters as usual: with
-`alt = 'left'`, left Option-h focuses left and right Option-h types `˙`.
-
-<div class="wide-table" markdown="1">
-
-| Key | Default | |
-|---|---|---|
-| `alt` | `'both'` | `'both'`, `'left'` or `'right'`: which Option key is `alt` in bindings. |
-| `ctrl` | `'both'` | The same for Control. |
-| `cmd` | `'both'` | The same for Command. |
-| `shift` | `'both'` | The same for Shift. |
-
-</div>
-
-## `[hooks]`
-
-Commands run on events. See [Scripting](commands.md#scripting) for the
-environment `exec-and-forget` gets.
-
-<div class="wide-table" markdown="1">
-
-| Key | Runs |
+| Modifier | Key |
 |---|---|
-| `startup` | Once, after dinky has read the windows and displays. |
-| `workspace-changing` | When a dinky switch starts, before it lands, and again when a burst of switches changes the target. |
-| `workspace-changed` | When a display's workspace changes, or a switch gives up. With `follow-space-order`, also when a reorder renumbers a display's workspaces, even if the number it shows stays the same, so a bar listing workspaces redraws. |
-| `focus-changed` | When focus changes, debounced 50 ms. |
-| `mode-changed` | When the binding mode changes, including back to `main` when the config reloads. Sets `DINKY_MODE` and `DINKY_PREV_MODE`. |
-| `display-changed` | When a display connects or disconnects, once the displays have settled and dinky has moved the workspaces to them, about a second later. Sets `DINKY_DISPLAYS` and `DINKY_PREV_DISPLAYS`, how many displays there are now and were before. |
+| `Mod1`, `Alt`, `Option` | Option |
+| `Mod4`, `Super`, `Cmd`, `Command` | Command |
+| `Control`, `Ctrl` | Control |
+| `Shift` | Shift |
 
-</div>
+Keys are named as in i3: letters and digits, `Return`, `Escape`, `Tab`, `space`, `BackSpace`, `Delete`,
+`Left` `Right` `Up` `Down`, `Home`, `End`, `Prior`, `Next`, `F1`…`F20`, `minus`, `equal`, `comma`, `period`,
+`slash`, `backslash`, `semicolon`, `apostrophe`, `grave`, `bracketleft`, `bracketright`, `KP_0`…`KP_9`.
+A letter binds the key that types it on the current keyboard layout. `bindcode` takes a macOS virtual key
+code instead of a name.
 
-During a dinky switch, `workspace-changed` reports the destination or where the switch
-gives up, not intermediate Spaces. A reorder during the switch is included in that
-final notification.
-
-## `[[rules]]`
-
-Every rule whose conditions all match a new window runs, in order. Dialogs,
-sheets, panels and fixed-size windows always float. Windows that can't go full
-screen float too while `float-windows-without-fullscreen` is on, unless a
-`layout tiling` rule tiles them. A window an app keeps above all others, like a
-browser's picture-in-picture, is left alone and never takes dinky's focus.
-
-A rule that is exactly `layout floating` or `layout tiling` decides before the
-window is placed, the last one winning. Every other rule command runs once the
-window is placed, on that window.
-
-New windows open on the focused display, whichever display the app picked. A
-rule that moves the window, such as `move-window-to-workspace`, decides where
-it goes instead.
-
-<div class="wide-table" markdown="1">
-
-| Key | |
+| Flag | |
 |---|---|
-| `app-id` | Bundle ID. |
-| `app-id-regex` | Case-insensitive regex, matched against the bundle ID. |
-| `app-name` | Case-insensitive regex. |
-| `title` | Case-insensitive regex. |
-| `window-identifier` | Case-insensitive regex against the window's `AXIdentifier`. |
-| `exclude-window-identifier` | Skip the rule when `AXIdentifier` matches this case-insensitive regex. |
-| `kind` | `'normal'`, `'dialog'`, `'sheet'` or `'panel'`. |
-| `run` | Required. A command or a list. |
+| `--release` | run when the key is released |
+| `--no-repeat` | do not repeat while the key is held |
+| `--whole-window`, `--border`, `--exclude-titlebar` | for mouse bindings: where on the window the click counts |
 
-</div>
+A bound key never reaches the app. An Option binding therefore takes that key away from typing: with
+`$mod+l` bound, Option-l no longer types `¬`.
 
-```toml
-[[rules]]
-app-id = 'com.apple.Music'
-run = ['layout floating', 'move-window-to-workspace 5']
+Mouse buttons are bound the same way: `bindsym --whole-window $mod+button2 kill`. `button1` is the left
+button, `button2` the middle, `button3` the right, `button4` and `button5` the scroll wheel.
+
+### Modes
+
+```
+mode "resize" {
+    bindsym h resize shrink width 10 px or 10 ppt
+    bindsym l resize grow width 10 px or 10 ppt
+    bindsym Return mode "default"
+    bindsym Escape mode "default"
+}
+bindsym $mod+r mode "resize"
 ```
 
-### Distinguishing auxiliary windows
+In a mode only that mode's bindings are active. The menu bar shows the mode's name.
 
-Some apps give document and auxiliary windows the same title and window kind.
-Use their Accessibility identifiers to keep document windows tiled while a
-specific settings window floats. All selectors are combined: an exclusion
-prevents every command in that rule, including workspace moves, from running.
-For example, using an illustrative app and identifier:
+## Windows
 
-```toml
-[[rules]]
-app-id = 'com.example.editor'
-exclude-window-identifier = '^DocumentSettingsWindow$'
-run = ['layout tiling', 'move-window-to-workspace 4 --follow']
+| Directive | Default | |
+|---|---|---|
+| `default_border normal\|pixel\|none [<px>]` | `pixel 2` | border of new tiled windows |
+| `default_floating_border normal\|pixel\|none [<px>]` | `pixel 2` | border of new floating windows |
+| `hide_edge_borders none\|vertical\|horizontal\|both\|smart\|smart_no_gaps` | `none` | drop borders at the screen edge |
+| `smart_borders on\|off\|no_gaps` | `off` | no border on a workspace's only window |
+| `title_align left\|center\|right` | `left` | |
+| `font pango:<family> <size>` | the system font | title bar font. Sizes are i3's (points at 96 dpi), so `monospace 9` is 12 points on screen; `13px` is taken as it is |
+| `default_orientation horizontal\|vertical\|auto` | `auto` | how a new workspace splits |
+| `workspace_layout default\|stacking\|tabbed` | `default` | layout of a new workspace |
+| `floating_modifier <modifier>` | none | hold it and drag to move (left button) or resize (right button) a floating window |
+| `floating_minimum_size <w> x <h>` | `75 x 50` | |
+| `floating_maximum_size <w> x <h>` | none | `-1 x -1` for no limit |
+| `tiling_drag modifier\|titlebar\|off` | `modifier titlebar` | drop a dragged tiled window onto another to move it there |
+| `show_marks yes\|no` | `yes` | show marks in title bars |
 
-[[rules]]
-app-id = 'com.example.editor'
-window-identifier = '^DocumentSettingsWindow$'
-run = 'layout floating'
+### Colours
+
+```
+# class                 border  background text    indicator child_border
+client.focused          #4c7899 #285577 #ffffff #2e9ef4   #285577
+client.focused_inactive #333333 #5f676a #ffffff #484e50   #5f676a
+client.unfocused        #333333 #222222 #888888 #292d2e   #222222
+client.urgent           #2f343a #900000 #ffffff #900000   #900000
 ```
 
-Patterns search anywhere in the identifier; anchor with `^` and `$` for an exact
-match. A missing or unreadable identifier never matches `window-identifier` and
-is not rejected by `exclude-window-identifier`. Existing rules without these
-selectors behave as before. Rules still run when a window is first classified;
-reloading the config does not reclassify an existing window.
+`border`, `background` and `text` colour a title; `child_border` is the border around the window and
+`indicator` the edge where the next window opens. Colours are `#rrggbb` or `#rrggbbaa`. The values above
+are the defaults.
 
-Discover identifiers with:
+### Rules
 
-```sh
-dinky list-windows --all --format '%{app-name} | %{window-id} | %{window-identifier}'
+```
+for_window [app_id="^com\.apple\.systempreferences$"] floating enable
+for_window [class="Ghostty" title="^scratch$"] move scratchpad
+assign [app_id="com.tinyspeck.slackmacgap"] workspace 4
+assign [class="Music"] output DELL
+no_focus [window_role="AXDialog"]
 ```
 
-`debug-state` also includes `window-identifier` for each window. These values
-are cached from classification to avoid extra Accessibility queries during
-diagnostics. The list variable is empty, and the JSON field is `null`, when the
-identifier is unavailable or the window has not yet been classified. Some apps
-do not expose identifiers. Dialogs, panels and fixed-size windows retain their
-usual floating behavior.
+`for_window` runs commands on every new window its [criteria](commands.md#criteria) match. `assign` opens
+matching windows on a workspace or display. `no_focus` keeps matching windows from taking focus when they
+open.
 
-## `[mode.<name>]`
+Without a rule, a window tiles when it is an ordinary resizable window with a full-screen button, and floats
+otherwise: dialogs, panels, fixed-size windows, About boxes.
 
-Key bindings. dinky starts in `main`; `mode <name>` switches. Each key maps to
-a command or a list of commands. Bound keys are swallowed.
+## Workspaces and focus
 
-### Keys
+| Directive | Default | |
+|---|---|---|
+| `workspace <name> output <output>...` | | keep a workspace on the first of these displays that is connected |
+| `workspace_auto_back_and_forth yes\|no` | `no` | going to the workspace you are on goes to the previous one |
+| `focus_follows_mouse yes\|no` | `no` | focus the window under the pointer |
+| `mouse_warping output\|none` | `output` | move the pointer along when focus changes display |
+| `focus_wrapping yes\|no\|force\|workspace` | `yes` | what `focus` does at the edge of a container |
+| `focus_on_window_activation smart\|urgent\|focus\|none` | `smart` | an app activates a window on a hidden workspace |
 
-Modifiers (`alt`, `ctrl`, `cmd`, `shift`) and one key, joined by `-`:
-`alt-shift-h`, `ctrl-left`, `f5`. Names follow a US layout. `hyper` is all four
-modifiers and `meh` all but `cmd`, so `hyper-1` is `alt-ctrl-cmd-shift-1`.
+With `focus_on_window_activation smart`, a switch you make yourself (Cmd-Tab, the Dock, a click) is followed
+to the window's workspace, and an app that activates itself only marks its window urgent.
 
-- `a`–`z`, `0`–`9`, `f1`–`f20`
-- `minus` `equal` `left-bracket` `right-bracket` `backslash` `semicolon`
-  `quote` `comma` `period` `slash` `backtick` `section`
-- `space` `enter` `esc` `backspace` `tab` `forward-delete` `left` `down` `up`
-  `right` `page-up` `page-down` `home` `end`
-- `keypad-0`–`keypad-9`, `keypad-clear` `keypad-decimal` `keypad-divide`
-  `keypad-enter` `keypad-equal` `keypad-minus` `keypad-multiply` `keypad-plus`
+A new window takes focus when macOS gave its app the keyboard, which it does for an app you just opened or
+are working in. A window that an app opens in the background is tiled without taking focus. `no_focus` goes
+further: for about two seconds after a matching window opens, the keyboard is given back to the window that
+had it, unless you click.
 
-The default `alt-` bindings take over Option-letter characters; set
-`[modifiers] alt = 'left'` to keep right Option for typing them.
+## Gaps
 
-## Default config
-
-```toml
-#:schema https://dinky.rodeo/schemas/dinky.json
-# ~/.config/dinky/dinky.toml. Saved changes take effect at once.
-# A key you leave out keeps the value shown here.
-# Every key and command: https://dinky.rodeo/configuration/
-
-start-at-login = true
-workspaces = 5                  # across all displays, one native Space each
-follow-space-order = false      # true renumbers workspaces when you reorder Spaces in Mission Control
-default-layout = 'tiles'        # tiles (dwindle) | dwindle | accordion | fixed | scrolling | master
-default-tiling = true           # false leaves workspaces untiled unless overridden
-follow-app-activation = true    # Cmd-Tab and Dock clicks switch Spaces the fast way
-float-windows-without-fullscreen = true   # progress windows, About, Calculator and the like float
-fullscreen-width = 1.0          # share of the width a fullscreen window, or a window alone, takes, centred
-# lone-window-width = 0.75      # lone windows only; omitted uses the resolved fullscreen-width
-
-# Example: follow every app but one. Replaces the follow-app-activation line above.
-# [follow-app-activation]
-# enabled = true
-# exclude-apps = ['com.synology.SynologyDrive']   # its menu bar popover counts as a window
-
-# Example: only tile workspace 2 in a fixed 2x3 template.
-# Empty cells stay empty; a seventh window adds a column by default.
-# default-tiling = false
-# [workspace.2]
-# tiling = true
-# layout = 'fixed'
-# columns = 2
-# rows = 3
-# expand = 'columns'           # columns | rows | accordion (overflow in last cell)
-# [workspace.2.display.built-in]   # its settings while on the laptop screen
-# layout = 'accordion'
-
-[accordion]
-padding = 30                    # maximum points the neighbours peek out by
-orientation = 'auto'            # auto: run along the container's longer side | keep
-
-[scrolling]
-column-width = 0.49             # a new column's share of the display; a lone column fills it
-
-[master]
-size = 0.6                      # the master's share of the display beside the stack; alone it fills it
-side = 'left'                   # left | right | center: the master's side
-
-[gaps]
-inner = 8                       # or { horizontal = 8, vertical = 8 }
-outer = 8                       # or { top = 8, bottom = 8, left = 8, right = 8 }
-
-# Display patterns: main, secondary, or part of a name as `dinky list-displays` prints it.
-# A workspace lives on the first display its patterns match, else on the main display.
-# [workspace-to-display]
-# 5 = 'secondary'
-
-# Overrides for one display.
-# [display.main]
-# gaps.outer.top = 44
-# [display.'DELL U3421WE']
-# fullscreen-width = 0.55       # on an ultrawide, a fullscreen or lone window takes half the width
-# lone-window-width = 0.75      # lone windows only; omitted uses the resolved fullscreen-width
-
-[borders]
-enabled = true
-width = 4
-active-color = '#e1e3e4'        # '#rrggbb' or '#rrggbbaa'
-inactive-color = '#494d64'
-order = 'below'                 # below | above (a click-through ring over the window)
-exclude-apps = []               # bundle IDs whose windows get no border
-
-[focus-follows-mouse]
-enabled = false
-delay-ms = 100                  # how long the pointer rests on a window before it takes focus
-accordion-edges = true          # resting on a peeking accordion edge focuses that window
-
-[swipe]
-enabled = false                 # the Spaces swipe focuses the next window of a tiled workspace first
-space-switch = 'instant'        # instant (focus, then switch past the edge) | native (macOS also acts); native on macOS 27+
-vertical = false                # up and down too; always native, so macOS may also open an overview
-
-[animations]
-enabled = true                  # windows glide to their tiles; off while Reduce Motion is on
-duration-ms = 150               # roughly how long a window takes to arrive
-
-[drag]
-placeholders = true             # outline where a dragged tile came from and the tile it will swap with
-split-trigger = 'off'           # off | hold | alt | ctrl | cmd | shift: what makes a drop split the tile instead of swapping
-split-delay-ms = 500            # with split-trigger = 'hold', how long the pointer rests on the tile first
-
-# Which key of each pair bindings answer to: both | left | right. With alt = 'left',
-# right Option still types special characters.
-[modifiers]
-alt = 'both'
-ctrl = 'both'
-cmd = 'both'
-shift = 'both'
-
-# dinky commands run on events. exec-and-forget gets $DINKY_WORKSPACE, $DINKY_PREV_WORKSPACE and $DINKY_DISPLAY
-# in the workspace hooks, $DINKY_MODE, $DINKY_PREV_MODE in mode-changed, and $DINKY_DISPLAYS,
-# $DINKY_PREV_DISPLAYS (how many displays) in display-changed.
-# [hooks]
-# startup = ['exec-and-forget brew services restart sketchybar']
-# workspace-changed = ['exec-and-forget sketchybar --trigger workspace_change']
-# focus-changed = []
-# mode-changed = []
-# display-changed = []
-
-# Every rule whose conditions all match a new window runs, in order.
-[[rules]]
-app-id = 'com.apple.systempreferences'   # also: app-name, title (regexes), kind (normal|dialog|sheet|panel)
-run = 'layout floating'
-
-[mode.main]
-ctrl-left = 'workspace prev'
-ctrl-right = 'workspace next'
-alt-1 = 'workspace 1'
-alt-2 = 'workspace 2'
-alt-3 = 'workspace 3'
-alt-4 = 'workspace 4'
-alt-5 = 'workspace 5'
-alt-6 = 'workspace 6'
-alt-7 = 'workspace 7'
-alt-8 = 'workspace 8'
-alt-9 = 'workspace 9'
-alt-shift-1 = 'move-window-to-workspace 1'
-alt-shift-2 = 'move-window-to-workspace 2'
-alt-shift-3 = 'move-window-to-workspace 3'
-alt-shift-4 = 'move-window-to-workspace 4'
-alt-shift-5 = 'move-window-to-workspace 5'
-alt-shift-6 = 'move-window-to-workspace 6'
-alt-shift-7 = 'move-window-to-workspace 7'
-alt-shift-8 = 'move-window-to-workspace 8'
-alt-shift-9 = 'move-window-to-workspace 9'
-alt-tab = 'workspace-back-and-forth'
-alt-h = 'focus left'
-alt-j = 'focus down'
-alt-k = 'focus up'
-alt-l = 'focus right'
-alt-shift-h = 'move left'
-alt-shift-j = 'move down'
-alt-shift-k = 'move up'
-alt-shift-l = 'move right'
-alt-minus = 'resize smart -50'
-alt-equal = 'resize smart +50'
-alt-f = 'fullscreen'
-alt-shift-f = 'layout floating tiling'
-alt-comma = 'layout accordion'
-alt-slash = 'layout tiles'
-alt-shift-n = 'move-window-to-display next'
-alt-shift-semicolon = 'mode service'
-
-[mode.service]
-esc = ['reload-config', 'mode main']
-r = ['flatten-workspace-tree', 'mode main']
-alt-shift-h = ['join-with left', 'mode main']
-alt-shift-j = ['join-with down', 'mode main']
-alt-shift-k = ['join-with up', 'mode main']
-alt-shift-l = ['join-with right', 'mode main']
 ```
+gaps inner 8
+gaps outer 0
+gaps top 4
+smart_gaps on|off|inverse_outer
+workspace 3 gaps inner 0
+```
+
+`inner`, `outer`, `horizontal`, `vertical`, `top`, `right`, `bottom`, `left`. See
+[Layouts](layouts.md#gaps).
+
+## Outputs
+
+An output is a display. Its name is the display's name as System Settings shows it; a part of the name is
+enough wherever a name is asked for, and `primary` means the display with the menu bar. `ring
+list-outputs` prints them.
+
+```
+output built-in reserve top 9
+output DELL reserve top 42
+output * reserve bottom 4
+```
+
+`output <name> reserve top|right|bottom|left <px>` keeps a strip of that display free of windows, for a bar
+that is not a Dock or menu bar. This directive is ring's own.
+
+## Starting programs
+
+```
+exec open -a Ghostty
+exec_always sketchybar --reload
+```
+
+`exec` runs once when ring starts, `exec_always` also on every `restart` and when a ring takes over from
+another with `--replace`. Commands run with `/bin/sh -c`
+and get ring's socket in `$I3SOCK` and `$RINGSOCK`.
+
+## Running commands on events
+
+```
+on workspace exec sketchybar --trigger workspace_change WORKSPACE="$RING_WORKSPACE"
+on window exec sketchybar --trigger window_change
+on mode exec sketchybar --trigger mode_change MODE="$RING_MODE"
+```
+
+`on <event> exec <command>` runs a shell command every time ring emits that [IPC
+event](commands.md#events): `workspace`, `window`, `output`, `mode`, `binding`, `shutdown` or `tick`. It is
+the simple way to drive a bar; a program that needs the details subscribes to the socket instead. This
+directive is ring's own.
+
+Events that come in a burst (a terminal retitling its window on every key press) run the command once, a
+moment after the last one, with that event's values; a change of focus among them is the one reported.
+
+| Variable | Set for | |
+|---|---|---|
+| `RING_EVENT` | all | the event's type |
+| `RING_CHANGE` | all | the event's `change` field: `focus`, `init`, `empty`, `new`, `close`, `title`… |
+| `RING_WORKSPACE` | `workspace`, `window` | the focused workspace's name |
+| `RING_PREV_WORKSPACE` | `workspace` | the workspace focus came from |
+| `RING_OUTPUT` | `workspace`, `window` | the focused output's name |
+| `RING_MODE` | `mode` | the binding mode's name |
+
+## ring's own settings
+
+| Directive | Default | |
+|---|---|---|
+| `start_at_login yes\|no` | `no` | open ring at login |
+| `hide_method auto\|stage\|space\|corner` | `auto` | how the windows of hidden workspaces are taken off screen. `stage`: every workspace on a Space of its own, slid out of sight, so a switch costs the same whatever is on it. `space`: one hidden Space for all of them, and a switch moves windows. `corner`: the corner of the display. `auto` takes the first of these that macOS allows |
+| `tab_bars yes\|no` | `yes` | whether tabbed and stacked containers draw their titles. With `no` their windows fill the whole container with a border on every side, and a bar can show the tabs from `GET_TREE` |
+
+## Bars
+
+`bar { ... }` blocks are read without error and served to IPC clients through `GET_BAR_CONFIG`, so a bar
+written for i3's protocol can ask for its settings. ring itself draws no bar.
+
+## Read but without effect
+
+- `set_from_resource` takes its fallback value: there are no X resources.
+- `force_xinerama`, `fake_outputs` and `disable_randr15` are accepted with a warning.
+- `popup_during_fullscreen`, `force_display_urgency_hint`, `restart_state` and `ipc_kill_timeout` are
+  accepted and stored. A dialog that opens under a fullscreen window waits behind it, and a window stops
+  being urgent as soon as it has focus.
+- `bindsym --locked` and `--to-code` are accepted; they change nothing.

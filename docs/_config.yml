@@ -1,8 +1,8 @@
-title: dinky
-description: A tiling window manager for macOS that leaves System Integrity Protection on.
-url: https://dinky.rodeo
+title: ring
+description: i3 for macOS, with System Integrity Protection left on.
+url: ""
 baseurl: ""
-repository: mikker/Dinky
+repository: 1knth/Dinky
 version: "0.24"
 markdown: kramdown
 permalink: pretty

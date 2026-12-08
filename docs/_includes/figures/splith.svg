@@ -1,0 +1,9 @@
+<svg viewBox="0 0 160 100" role="img" aria-label="Three windows side by side">
+  <rect class="display" x="0.5" y="0.5" width="159" height="99" rx="4"/>
+  <rect class="tile" x="6" y="6" width="47" height="88" rx="2"/>
+  <text x="29.5" y="50.0">1</text>
+  <rect class="tile focus" x="57" y="6" width="47" height="88" rx="2"/>
+  <text x="80.5" y="50.0">2</text>
+  <rect class="tile" x="108" y="6" width="46" height="88" rx="2"/>
+  <text x="131.0" y="50.0">3</text>
+</svg>

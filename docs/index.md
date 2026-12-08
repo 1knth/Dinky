@@ -1,148 +1,104 @@
 ---
 layout: default
 title: Documentation
-description: A tiling window manager for macOS that leaves System Integrity Protection on.
+description: i3 for macOS. i3's container tree, commands, config file and IPC, with System Integrity Protection left on.
 permalink: /
 ---
 
-<img class="app-icon" src="{{ '/assets/icon.png' | relative_url }}" alt="dinky's icon: a sketched face, laughing" width="128" height="128">
+<img class="app-icon" src="{{ '/assets/icon.png' | relative_url }}" alt="ring's icon: a sketched face, laughing" width="128" height="128">
 
-# Tiling on native Spaces, SIP left on.
+# i3 for macOS, SIP left on.
 
 <p class="tagline">oh wow. you moved a rectangle.</p>
 
-<pre><code>$ dinky workspace 3
-$ dinky list-windows --workspace 3
-4211 | Ghostty | ~
-4388 | Safari  | dinky
-$ dinky layout accordion <span class="cursor">█</span></code></pre>
+<pre><code>$ ring workspace 3
+$ ring split v, layout tabbed
+$ ring msg -t get_workspaces <span class="cursor">█</span></code></pre>
 
-Latest release: **{{ site.version }}**
+ring is a tiling window manager that works the way [i3](https://i3wm.org) does. Windows are leaves of a
+container tree. Containers split horizontally or vertically, or show their children as tabs or as a stack.
+Workspaces are named, belong to a display, and exist while they hold a window. The config file is i3's
+format, the commands are i3's commands, and the socket speaks i3's IPC protocol, so an i3 config mostly
+carries over and i3 tools mostly work.
 
-dinky tiles the windows on each native Space and switches Spaces in about 70 ms
-instead of half a second. It has an accordion mode, a scrolling layout after
-niri and Hyprland, a master layout after Hyprland's, focus borders, a TOML
-config and a `dinky` command line for scripts and bars. Nothing is injected into
-the Dock.
+If you know i3, read [where ring differs](concepts.md#where-ring-is-not-i3) and you are done.
 
-It is not a compositor: macOS still draws every window. Windows glide to their
-tiles by being moved there, frame by frame, and a column scrolled out of view
-hangs off the display edge, since nothing can clip it.
+Switching workspaces takes a few milliseconds and has no animation. ring does not switch macOS Spaces to
+do it: it keeps the windows of hidden workspaces on a Space that is not on screen and moves windows in and
+out. See [Concepts](concepts.md#workspaces-and-spaces).
 
-Status: early, in daily use by its author on macOS 27. Expect rough edges.
-
-> **Private APIs.** macOS has no public way to switch Spaces quickly or move a
-> window between them, so dinky uses a synthetic Dock swipe and a few private
-> SkyLight calls. A macOS update can break them.
+> **Private APIs.** macOS has no public way to move another app's window to a Space or to focus a window
+> without raising it. ring uses a few private SkyLight calls for those. A macOS update can break them;
+> `ring doctor` says which ones work, and ring falls back to hiding windows at the screen corner when the
+> Space calls are missing.
 
 ## Requirements
 
-- macOS 15 or later on Apple silicon or Intel. Intel Macs support macOS through 26.
-  Developed and used daily on macOS 27.
+- macOS 15 or later.
 - Accessibility permission. The first run asks.
 
-## Install
-
-```sh
-brew install --cask mikker/tap/dinky
-open -a dinky
-```
-
-Or [download the app](https://github.com/mikker/Dinky/releases/latest/download/dinky.app.zip)
-and drag it to Applications, then put the command line on your `PATH`:
-
-```sh
-ln -s /Applications/dinky.app/Contents/MacOS/dinky /usr/local/bin/dinky
-```
-
-dinky lives in the menu bar and updates itself.
-
-### From source
+## Install from source
 
 Needs Swift 6 and [`just`](https://github.com/casey/just).
 
 ```sh
-git clone https://github.com/mikker/Dinky.git && cd Dinky
+git clone https://github.com/1knth/Dinky.git ring && cd ring
 IDENTITY="Apple Development: Your Name (TEAMID)" just install
-open build/dinky.app
+open build/ring.app
 ```
 
-`just install` builds and signs `build/dinky.app` and links the CLI into
-`~/.local/bin`. Sign with a stable identity
-(`security find-identity -p codesigning`): macOS ties the Accessibility grant
-to the signature, so ad-hoc builds lose it on every rebuild.
+`just install` builds and signs `build/ring.app` and links the command line into `~/.local/bin`. Sign with
+a stable identity (`security find-identity -p codesigning`): macOS ties the Accessibility grant to the
+signature, so an ad hoc build loses it on every rebuild.
 
 ## First run
 
-dinky writes `~/.config/dinky/dinky.toml`, asks for Accessibility, and offers
-once to turn off "When switching to an application, switch to a Space with
-open windows" (Desktop & Dock > Mission Control). With that off, Cmd-Tab and
-Dock clicks switch Spaces the fast way instead of sliding while dinky is running
-and enabled. Saying no is fine. This is a persistent macOS preference: quitting
-or disabling dinky does not turn it back on. If activating an app with Quicksilver,
-Cmd-Tab or the Dock shows only its menu bar instead of switching to its Space,
-turn the setting back on in System Settings > Desktop & Dock > Mission Control.
+ring writes `~/.config/ring/config` with i3's stock bindings on the Option key, asks for Accessibility,
+and offers once to turn off "When switching to an application, switch to a Space with open windows"
+(System Settings, Desktop & Dock, Mission Control). With that setting on, Cmd-Tab to an app on a hidden
+workspace slides to the Space where ring keeps hidden windows before ring can show the right workspace.
+It works either way; off is smoother.
 
-The menu bar shows the current workspace. Its menu has the everyday commands
-(workspaces, focus, move, join, resize, layout, displays and modes), each with
-the key bound to it in the current mode, and lists the bindings it doesn't
-cover under Other Key Bindings. `dinky doctor` checks the config and the macOS
-settings dinky depends on.
+The windows already open become workspaces: each macOS Space's windows form the workspace with that
+Space's number.
 
-Turn off "Automatically rearrange Spaces based on most recent use" in the same
-place, or workspace numbers move around; `dinky doctor` warns while it's on.
+| Keys | |
+|---|---|
+| `Option+Return` | open a terminal |
+| `Option+h/j/k/l` or arrows | focus left, down, up, right |
+| `Option+Shift+h/j/k/l` | move the window |
+| `Option+1` … `Option+0` | workspace 1 … 10 |
+| `Option+Shift+1` … | move the window to that workspace |
+| `Option+b`, `Option+v` | split horizontally, vertically |
+| `Option+s`, `Option+w`, `Option+e` | stacking, tabbed, back to split |
+| `Option+f` | fullscreen |
+| `Option+Shift+Space` | float or tile the window |
+| `Option+r` | resize mode |
+| `Option+Shift+q` | close the window |
+| `Option+Shift+c`, `Option+Shift+r` | reload the config, restart ring |
 
-Run one tiling window manager at a time. With AeroSpace, Amethyst, yabai or
-KiwiDesk also running, each undoes the other's layouts; dinky shows a `!` in the
-menu bar and says which one to quit.
+The menu bar item lists the workspaces of the focused display and shows the binding mode when it is not
+the default one. `ring doctor` checks the config, the permission, the macOS settings that matter and the
+private calls.
 
-### Magnet and Rectangle
-
-To snap a window with Magnet or Rectangle, first float it with
-`dinky layout floating`, or disable dinky with `dinky enable off` before snapping.
-dinky keeps tiled windows in their layout, including after another app moves or
-resizes them; a snapping command does not automatically float a window. Snapping
-tools are not included in the warning about other tiling window managers.
-Use `dinky layout tiling` to tile the window again, or `dinky enable on` to resume
-tiling after disabling dinky. For a workspace-filling window managed by dinky,
-use [`dinky fullscreen`](commands.md) instead.
+Run one tiling window manager at a time. With AeroSpace, Amethyst or yabai also running, each undoes the
+other's layouts; ring shows a `!` in the menu bar and names the one to quit.
 
 ## Uninstall
 
-Quit dinky, delete the app, `~/.config/dinky`,
-`~/Library/Application Support/dinky` and `~/Library/Logs/dinky.log`, run
-`defaults delete com.brnbw.dinky`, and remove it from Accessibility and Login
-Items. To get the Cmd-Tab slide back:
-
-```sh
-defaults write com.apple.dock workspaces-auto-swoosh -bool true && killall Dock
-```
-
-## Known limits
-
-- Only one display has been tested properly. Switching a display the pointer
-  is not on may flicker the pointer.
-- dinky creates and removes Spaces to keep one per workspace, but leaves a
-  leftover Space with windows alone.
-- Apps refuse some sizes (Safari's minimum width, Terminal's grid). dinky lays
-  out around them, but tiles can overlap or leave gaps. A window has a minimum
-  size once it comes back at the same size for two different sizes asked, so
-  the first window of an app may overlap its neighbor until its tile changes
-  size. dinky remembers each app's minimum size; Clear Saved Minimum Sizes in
-  the menu forgets them.
-- macOS cannot focus a window on another Space, so dinky switches first.
+Quit ring with `ring exit` (it brings every hidden window back), then delete the app, `~/.config/ring`,
+`~/Library/Application Support/ring` and `~/Library/Logs/ring.log`, and remove ring from Accessibility
+and Login Items.
 
 ## Credits
 
-- [yabai](https://github.com/asmvik/yabai) (MIT): SkyLight signatures, window
-  filtering, focus and event handling. SIP-on paths only.
-- [mimi](https://github.com/y3owk1n/mimi) (MIT): the fast Dock swipe and the
-  SkyLight symbol lookup.
-- [AeroSpace](https://github.com/nikitabobko/AeroSpace) (MIT): key syntax,
-  commands and the accordion.
-- [JankyBorders](https://github.com/FelixKratz/JankyBorders) (GPL-3.0): borders,
-  studied only.
-- [Tuna](https://tunaformac.com): an earlier Dock swipe.
-- [bobrwm](https://github.com/bobrwm/bobrwm) (MIT): creating Spaces.
+- [i3](https://i3wm.org) (BSD): the model, the command and config languages, the IPC protocol and the
+  rendering rules, all reimplemented from its documentation and behaviour.
+- [yabai](https://github.com/asmvik/yabai) (MIT): SkyLight signatures, window filtering and the focus calls.
+- [AeroSpace](https://github.com/nikitabobko/AeroSpace) (MIT): hiding windows at the screen corner.
+- [alt-tab-macos](https://github.com/lwouis/alt-tab-macos) (GPL-3.0): reaching windows on other Spaces
+  through Accessibility, studied only.
+- [JankyBorders](https://github.com/FelixKratz/JankyBorders) (GPL-3.0): borders, studied only.
+- [mikker/Dinky](https://github.com/mikker/Dinky) (MIT): the project this one was rebuilt from.
 
 MIT licensed.

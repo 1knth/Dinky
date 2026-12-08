@@ -1,147 +1,129 @@
 ---
 layout: default
 title: Layouts
-description: Workspace layouts place windows, layout modes show them. Dwindle, fixed, scrolling and master; tiles and accordion.
+description: A container shows its children side by side, one above the other, as tabs or as a stack. Splits, gaps, floating and fullscreen.
 permalink: /layouts/
 ---
 
 # Layouts
 
-Two knobs, on two levels.
+A layout belongs to a container, not to a workspace. Every container, the workspace included, shows its
+children in one of four ways.
 
-- A **workspace layout** decides where a new window goes: `dwindle`, `fixed`,
-  `scrolling` or `master`. One per workspace, from the config or
-  `workspace-layout`.
-- A **layout mode** decides how one container shows its windows: `tiles` side
-  by side, or an `accordion`. One per container, from `layout`.
+## Split
 
-## Dwindle
+<figure>
+{% include figures/splith.svg %}
+{% include figures/splitv.svg %}
+<figcaption><code>layout splith</code> and <code>layout splitv</code>. The children share the container's space; <code>resize</code> changes the shares.</figcaption>
+</figure>
 
-The default. A new window splits the focused tile along its longer side. Close
-it and the space goes back.
+A new workspace splits along the longer side of its display: horizontally on a landscape display,
+vertically on a portrait one. `default_orientation` fixes it.
+
+## Tabbed and stacking
+
+<figure>
+{% include figures/tabbed.svg %}
+{% include figures/stacked.svg %}
+<figcaption><code>layout tabbed</code> and <code>layout stacking</code>. One child shows; the others are a title away.</figcaption>
+</figure>
+
+Only the focused child is on screen. `focus left` and `focus right` walk the tabs, `focus up` and
+`focus down` walk a stack, and clicking a title or scrolling over the title row does the same.
+
+```
+bindsym $mod+s layout stacking
+bindsym $mod+w layout tabbed
+bindsym $mod+e layout toggle split
+```
+
+`layout toggle split` goes back to a split and, pressed again, flips between `splith` and `splitv`.
+`layout toggle all` cycles through all four. `workspace_layout tabbed` makes new workspaces start out
+tabbed.
+
+## Building a layout
+
+`split` puts the focused window into a new container of its own, so the next window lands beside it rather
+than beside its siblings.
 
 <figure class="steps">
-{% include figures/dwindle-1.svg %}
-{% include figures/dwindle-2.svg %}
-{% include figures/dwindle-3.svg %}
-{% include figures/dwindle-4.svg %}
-<figcaption>Four windows open, one after the other. <code>tiles</code> is another name for it.</figcaption>
+{% include figures/split-1.svg %}
+{% include figures/split-2.svg %}
+{% include figures/split-3.svg %}
+<figcaption>Two windows; <code>split v</code> on the right one; the next window opens below it.</figcaption>
 </figure>
 
-```toml
-default-layout = 'tiles'
+`move left|right|up|down` moves the focused container past its sibling, out of its container when it is at
+the edge, and into the neighbouring container beyond. Moving against the direction of a split makes a new
+split around it. A container with one child left is folded away.
+
+`focus parent` selects the container around the focused one. Then `layout tabbed` turns the whole group into
+tabs, `move` moves the group and `resize` resizes it.
+
+## Resizing
+
+```
+resize grow width 10 px or 10 ppt
+resize shrink height 10 px or 10 ppt
+resize set width 60 ppt
 ```
 
-## Fixed
+For a tiled container the size is a share of its parent, and its neighbour gives or takes the difference.
+Dragging the edge of a tiled window with the mouse does the same thing. The default config has a resize
+mode on `$mod+r`.
 
-A grid, reserved from the start. New windows fill holes left to right, top to
-bottom. An empty cell stays empty.
+## Gaps
 
 <figure>
-{% include figures/fixed.svg %}
-{% include figures/fixed-expand.svg %}
-<figcaption>Four windows in a 2 by 3 grid. The grid is full, so a seventh window adds a column.</figcaption>
+{% include figures/gaps.svg %}
+<figcaption><code>gaps inner 8</code> with <code>output * reserve top 30</code>.</figcaption>
 </figure>
 
-When every cell is taken, `expand` adds a column, a row, or an accordion in the
-last cell.
-
-```toml
-[workspace.2]
-layout = 'fixed'
-columns = 2
-rows = 3
-expand = 'columns'    # columns | rows | accordion
+```
+gaps inner 8
+gaps outer 4
+smart_gaps on
+workspace 3 gaps inner 0
 ```
 
-## Scrolling
+`inner` is the space between windows and between windows and the screen edge; `outer` adds to it at the
+edge only. `smart_gaps on` drops the gaps on a workspace with a single window. `gaps` is also a command, so
+a binding can change them while ring runs. Space for a bar that is not part of ring is set with
+[`output ... reserve`](configuration.md#outputs).
 
-A row of columns wider than the display, after niri. A new window opens as a
-column right of the focused one, `column-width` wide. Focusing a column scrolls
-just far enough to show it whole.
+## Floating
 
-<figure class="wide">
-{% include figures/scrolling.svg %}
-<figcaption>Columns 2 and 3 in view. macOS can't clip a window, so 1 and 4 hang off the edges with a sliver left on.</figcaption>
+<figure>
+{% include figures/floating.svg %}
+<figcaption>A floating window keeps its own size and sits above the tiled ones.</figcaption>
 </figure>
 
-`focus` and `move` go left and right between columns, up and down within one.
-`join-with` puts the window into the column beside it.
+`floating toggle` takes the focused window out of the tiling or puts it back. `focus mode_toggle` switches
+focus between the floating and the tiled windows of a workspace. `sticky enable` keeps a floating window on
+screen across workspace switches.
 
-```toml
-[workspace.1]
-layout = 'scrolling'
+## Fullscreen
 
-[scrolling]
-column-width = 0.49
+<figure>
+{% include figures/fullscreen.svg %}
+<figcaption><code>fullscreen toggle</code> fills the display with the focused container.</figcaption>
+</figure>
+
+The container keeps its place in the tree and goes back there when fullscreen ends. A tabbed or stacked
+container can be fullscreen as a whole. This is ring's own fullscreen: the window stays on its workspace
+and does not move to a macOS full-screen Space.
+
+## Borders and title bars
+
+```
+default_border pixel 2
+default_floating_border normal
+hide_edge_borders smart
+client.focused #4c7899 #285577 #ffffff #2e9ef4 #285577
 ```
 
-## Master
-
-One window, the master, takes `size` of the display on `side`. The others
-stack beside it, after Hyprland. The first window fills the display alone;
-when the master closes, the top of the stack takes its place.
-
-<figure>
-{% include figures/master.svg %}
-{% include figures/master-accordion.svg %}
-<figcaption>A stack of tiles, and the same stack after <code>layout accordion</code>.</figcaption>
-</figure>
-
-`swap-with-master` trades places with the master. `resize width` changes the
-master's share.
-
-On a wide display, `side = 'center'` puts the master in the middle once two
-windows are stacked, and new windows alternate between a stack on its right and
-one on its left. Closing windows rebalances the stacks, keeping any extra window
-on the right so flattening or switching sides and back keeps their arrangement.
-
-<figure>
-{% include figures/master-center.svg %}
-<figcaption>A centred master with three windows stacked.</figcaption>
-</figure>
-
-```toml
-[workspace.3]
-layout = 'master'
-
-[master]
-size = 0.6
-side = 'left'
-```
-
-## Tiles and accordion
-
-The two layout modes. Tiles share the container. An accordion gives it to the
-focused window, with the others peeking out by up to `padding` points on each side.
-Peeks shrink in narrow containers to leave usable content and respect recorded
-window minima. Focus a neighbour and it comes to the front.
-
-<figure>
-{% include figures/tiles.svg %}
-{% include figures/accordion-h.svg %}
-{% include figures/accordion-v.svg %}
-<figcaption>The same three windows as tiles, as an accordion, and as a vertical one.</figcaption>
-</figure>
-
-A container also has an axis: `horizontal`, `vertical`, or `auto`, the longer
-side of its rectangle. `layout vertical` turns it.
-
-## Switching
-
-<div class="wide-table" markdown="1">
-
-| Command | Changes | Of |
-|---|---|---|
-| `layout tiles\|accordion` | the mode | the focused window's container. In master the stack, in scrolling the column. |
-| `layout horizontal\|vertical\|auto` | the axis | the same container. |
-| `layout floating\|tiling` | tiled or not | the focused window. |
-| `workspace-layout dwindle\|master\|scrolling` | the workspace layout | the focused window's workspace, until the next switch. `fixed` comes from the config only. |
-| `flatten-workspace-tree` | everything, back to the config | the workspace. |
-
-</div>
-
-Given several names, `layout` and `workspace-layout` apply the one after the
-current, so `layout tiles accordion` and `workspace-layout dwindle master`
-toggle. The keys, defaults and edge cases are in
-[Configuration](configuration.md) and [Commands](commands.md).
+`border pixel <n>` draws a line of n points around a window in the colour of its state: focused, focused
+inactive (the last focused window of a container that does not have focus), unfocused or urgent. The edge
+where the next window would open is drawn in the indicator colour. `border normal` adds a title bar above
+the window, `border none` draws nothing. Tabbed and stacked containers always show their title row.

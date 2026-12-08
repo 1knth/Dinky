@@ -1,32 +1,53 @@
-<img src="docs/assets/icon.png" alt="dinky" width="128">
+<img src="docs/assets/icon.png" alt="ring" width="128">
 
-# dinky
+# ring
 
 > oh wow. you moved a rectangle.
 
-A tiling window manager for macOS that leaves System Integrity Protection on.
+i3 for macOS: i3's container tree, commands, config file and IPC protocol, with System Integrity Protection
+left on.
+
+- Windows are leaves of a tree of containers that split horizontally or vertically, or show their children
+  as tabs or as a stack.
+- Workspaces switch in a few milliseconds with no animation, however many windows are on them: each one is
+  on a Space of its own that is slid on and off the screen. The Dock switches nothing; see
+  [Concepts](docs/concepts.md#workspaces-and-spaces).
+- The config is i3's format at `~/.config/ring/config`, and the socket speaks i3's IPC, so i3 configs and
+  tools mostly carry over.
+
+## Build and run
+
+Needs macOS 15 or later, Swift 6 and [`just`](https://github.com/casey/just).
 
 ```sh
-brew install --cask mikker/tap/dinky
+IDENTITY="Apple Development: Your Name (TEAMID)" just install
+open build/ring.app
 ```
 
-[Documentation](https://dinky.rodeo)
+Grant Accessibility when asked. Then:
 
-## Quick start
+```sh
+ring workspace 3
+ring 'split v; layout tabbed'
+ring msg -t get_tree
+ring doctor
+```
 
-Open dinky and grant Accessibility when asked. Windows tile as they open.
+## Documentation
 
-- `dinky workspace 3`: Switch to workspace 3.
-- `dinky layout accordion`: Stack the focused container.
-- `dinky doctor`: Check the config, the macOS settings dinky needs, and that no other tiler is running.
+- [Introduction](docs/index.md): install, first run, the default keys
+- [Concepts](docs/concepts.md): the tree, workspaces and Spaces, focus, and where ring differs from i3
+- [Layouts](docs/layouts.md)
+- [Configuration](docs/configuration.md)
+- [Commands](docs/commands.md): commands, criteria, the command line and the socket
+- [ARCHITECTURE.md](ARCHITECTURE.md): how the code is put together and why
 
-Learn more:
+## Development
 
-- [Concepts](https://dinky.rodeo/concepts/) and [Layouts](https://dinky.rodeo/layouts/)
-- [Configuration](https://dinky.rodeo/configuration/)
-- [Commands](https://dinky.rodeo/commands/)
+```sh
+just build     # swift build
+just test      # swift test
+just run       # build a debug bundle and run it in the terminal
+```
 
-Window rules can match or exclude Accessibility identifiers to distinguish auxiliary
-windows from documents with the same title. See [window rules](https://dinky.rodeo/configuration/#rules).
-
-MIT licensed.
+Rebuilt from [mikker/Dinky](https://github.com/mikker/Dinky). MIT licensed.
