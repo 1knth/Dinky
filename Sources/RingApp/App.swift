@@ -140,6 +140,8 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
     private var signals: [DispatchSourceSignal] = []
     private var pendingSave: ScheduledWork?
     private var tapRetry: ScheduledWork?
+    /// The event tap is off for want of Accessibility, and the log has said so.
+    private var tapWaits = false
     private var isShuttingDown = false
     /// What waits for the windows to be put back on the way out. See `leave`.
     private var leaving: [() -> Void] = []
@@ -209,7 +211,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         statusItem = StatusItem(snapshot: { [unowned self] in self.snapshot() }, run: { [unowned self] in _ = self.engine.run($0) })
         if !server.start() { Log.warn("WindowServer notifications are not available; windows are found by looking only") }
         wm.start(restored: restoredState())
-        startTap()
+        keepTap()
         watchTheSystem()
         applyStartAtLogin(loaded.config.startAtLogin)
 
@@ -265,15 +267,32 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         engine.changeBar = { [unowned self] command in self.changeBar(command) }
     }
 
-    /// The event tap needs Accessibility, which the user may grant a moment after the first window asked.
-    private func startTap() {
-        if input.start() {
-            checkedWarnings = nil
+    /// Keeps the event tap in step with the Accessibility grant, which is read and never assumed: it may come
+    /// a moment after the first window asked, and it may be taken away while ring runs. A tap that is still
+    /// switched on after the grant went holds every key and click and passes none on, for every app, until
+    /// the Mac is restarted. So the tap is removed within a second of the grant going, and made again when
+    /// it is back.
+    private func keepTap() {
+        tapRetry?.cancel()
+        let trusted = accessibility.isTrusted
+        if input.isRunning, !trusted {
+            input.stop()
+            Log.warn("Accessibility was taken away: key bindings are off until it is granted again")
+            tapWaits = true
             statusItem?.refresh()
-            return
+        } else if !input.isRunning, trusted || !tapWaits {
+            // Without the grant the first try fails, and says so once.
+            if input.start() {
+                if tapWaits { Log.info("key bindings are on") }
+                tapWaits = false
+                checkedWarnings = nil
+                statusItem?.refresh()
+            } else if !tapWaits {
+                Log.warn("key bindings are off until Accessibility is granted")
+                tapWaits = true
+            }
         }
-        Log.warn("key bindings are off until Accessibility is granted")
-        tapRetry = scheduler.after(2) { [weak self] in self?.startTap() }
+        tapRetry = scheduler.after(1) { [weak self] in self?.keepTap() }
     }
 
     private func watchTheSystem() {

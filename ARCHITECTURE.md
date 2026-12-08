@@ -249,6 +249,10 @@ One event tap (`RingInput`). A bound key is swallowed, its key-up included; anyt
 `bindsym` names are resolved through the current keyboard layout. The same tap provides `--release` bindings,
 mouse bindings, `floating_modifier` drags and `focus_follows_mouse`. `Mod1` is Option and `Mod4` is Command.
 
+The tap lives only while ring has Accessibility. The grant is read every second (`Ring.keepTap`): a tap
+left switched on after the grant is taken away holds all keyboard and mouse input for every app, so it is
+removed as soon as the grant is seen to be gone and made again when it is back.
+
 ## Borders and title bars
 
 i3 draws inside its own frame windows. ring cannot draw in another app's window, so borders and the title
