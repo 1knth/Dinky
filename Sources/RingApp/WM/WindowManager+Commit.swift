@@ -166,19 +166,62 @@ extension WindowManager {
         if usesStages { placeOverlays() }
     }
 
-    /// Puts every border and title bar on the Space of the window it goes with. One that was just put up is
-    /// on whatever Space was current, and one whose window changed workspace is where the window was.
+    /// How long after a border or title bar window came on screen, or was asked to change Space, its Space is
+    /// read. AppKit puts a window on the display's current Space a moment after it is ordered in (2 to 11 ms
+    /// later, measured on macOS 15.7.7), wherever it was sent in between; before that, where it is says nothing.
+    static let overlaySettle: TimeInterval = 0.05
+    /// How many looks in a row follow borders that are not in place before the heartbeat takes over.
+    static let overlayCheckLimit = 6
+
+    /// Keeps every border and title bar on the Space of the window it goes with. Where each one is, is read
+    /// from WindowServer with every sync, like the windows themselves, and one that is somewhere else is
+    /// moved: a request that did not arrive, a window AppKit put back on the current Space, and one that came
+    /// down with a Space that was removed are all put right by the next look. A border left on the Dock's
+    /// Space would show on every workspace that has no window to cover it.
     private func placeOverlays() {
         let windows = overlays.windows
-        overlaySpaces = overlaySpaces.filter { entry in windows.contains { $0.id == entry.key } }
-        for fresh in overlays.takeFreshWindows() { overlaySpaces[fresh] = nil }
+        let up = Set(windows.map(\.id))
+        overlayPlaces = overlayPlaces.filter { up.contains($0.key) }
+        let now = scheduler.now
+        for fresh in overlays.takeFreshWindows() { overlayPlaces[fresh] = OverlayPlace(space: nil, readAfter: now + Self.overlaySettle) }
         var moves: [UInt64: [UInt32]] = [:]
+        var look: TimeInterval?
         for window in windows {
-            guard let space = wantedSpaces[window.target], overlaySpaces[window.id] != space else { continue }
-            moves[space, default: []].append(window.id)
-            overlaySpaces[window.id] = space
+            guard let wanted = wantedSpaces[window.target] else { continue }
+            var place = overlayPlaces[window.id] ?? OverlayPlace(space: nil, readAfter: now)
+            if let space = place.space, space != wanted {
+                moves[wanted, default: []].append(window.id)
+                place = OverlayPlace(space: wanted, readAfter: now + Self.overlaySettle)
+            }
+            overlayPlaces[window.id] = place
+            // Not read since it came up or was moved: look when it has had its time.
+            if let readAfter = place.readAfter { look = min(look ?? .infinity, max(readAfter - now, 0)) }
         }
         for space in moves.keys.sorted() { _ = server.move(moves[space]?.sorted() ?? [], toSpace: space) }
+        overlayCheck?.cancel()
+        overlayCheck = nil
+        guard let look else {
+            overlayChecks = 0
+            return
+        }
+        // A border that cannot be put where it belongs is not asked about twenty times a second for good.
+        guard overlayChecks < Self.overlayCheckLimit else { return }
+        overlayCheck = scheduler.after(look) { [weak self] in
+            guard let self else { return }
+            self.overlayCheck = nil
+            self.overlayChecks += 1
+            self.scheduleSync()
+        }
+    }
+
+    /// Takes in where WindowServer has ring's own border and title bar windows. One that came on screen or
+    /// was moved a moment ago is not read yet: see `overlaySettle`.
+    func noteOverlaySpaces(_ decorations: [UInt32], in seen: [UInt32: ServerFacts]) {
+        let now = scheduler.now
+        for id in decorations {
+            if let readAfter = overlayPlaces[id]?.readAfter, now < readAfter { continue }
+            overlayPlaces[id] = OverlayPlace(space: seen[id]?.spaceID, readAfter: seen[id] == nil ? now + Self.overlaySettle : nil)
+        }
     }
 
     // MARK: Frames that changed without ring

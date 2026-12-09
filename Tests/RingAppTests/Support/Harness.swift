@@ -34,6 +34,7 @@ final class Harness {
     private init(config: String, desktop: FakeDesktop) {
         self.scheduler = desktop.scheduler
         self.desktop = desktop
+        overlays.desktop = desktop
         let loaded = ConfigLoader.parse(config, path: "/config", fileSystem: .inMemory([:]))
         precondition(loaded.errors.isEmpty, "config errors: \(loaded.errors)")
         wm = WindowManager(server: desktop.server, apps: desktop.accessibility, overlays: overlays, input: input,
@@ -48,7 +49,7 @@ final class Harness {
                                let app = desktop.apps[pid]
                                return (app?.name ?? "?", app?.bundleID ?? "")
                            },
-                           ownPID: 4)
+                           ownPID: FakeDesktop.ringPID)
         engine = Engine(wm: wm)
         wm.run = { [unowned self] commands, con in self.engine.run(commands, on: con) }
         wm.onBinding = { [unowned self] binding in self.engine.run(binding.commands) }
@@ -136,10 +137,23 @@ final class Harness {
     /// The Space a workspace has to itself.
     func stage(_ workspace: String) -> UInt64? { tree.workspace(named: workspace).flatMap { wm.stages.stage[$0.id] } }
 
-    /// Fails the test when the tree is unsound or the window manager did something it must never do.
+    /// The border windows that are not on the Space of the window they surround, by that window.
+    var strayBorders: [UInt32: UInt64] {
+        var strays: [UInt32: UInt64] = [:]
+        for border in overlays.windows {
+            guard let wanted = wm.wantedSpaces[border.target], let space = desktop.panels[border.id], space != wanted else { continue }
+            strays[border.target] = space
+        }
+        return strays
+    }
+
+    /// Fails the test when the tree is unsound, the window manager did something it must never do, or a border
+    /// is not with its window a moment later.
     func expectSound(sourceLocation: Testing.SourceLocation = #_sourceLocation) {
         let problems = tree.validate()
         #expect(problems.isEmpty, "\(problems.joined(separator: "; ")) in \(dump)", sourceLocation: sourceLocation)
         #expect(desktop.violations.isEmpty, "\(desktop.violations)", sourceLocation: sourceLocation)
+        scheduler.advance(by: 0.4)
+        #expect(strayBorders.isEmpty, "borders away from their windows: \(strayBorders)", sourceLocation: sourceLocation)
     }
 }

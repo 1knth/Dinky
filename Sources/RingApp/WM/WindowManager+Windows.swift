@@ -14,9 +14,13 @@ extension WindowManager {
         syncScheduled = false
         guard isRunning else { return }
         // No answer is not every window closing: nothing is touched.
-        guard let seen = server.windows(known: Set(records.keys)) else { return read(.windows, answered: false) }
+        let decorations = usesStages ? overlays.windows.map(\.id) : []
+        guard let seen = server.windows(known: Set(records.keys).union(decorations)) else {
+            return read(.windows, answered: false)
+        }
         read(.windows, answered: true)
         checkHold()
+        noteOverlaySpaces(decorations, in: seen)
         leavingHints = [:]
         for record in records.values where record.stage == .managed {
             let stays = seen[record.id].map { WindowClassifier.presence($0, ownPID: ownPID) == .present } ?? false

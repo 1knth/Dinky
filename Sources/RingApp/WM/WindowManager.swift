@@ -88,8 +88,12 @@ final class WindowManager {
     var settleTimer: ScheduledWork?
     /// The Space every managed window belongs on, as of the last commit.
     var wantedSpaces: [UInt32: UInt64] = [:]
-    /// The Space each of ring's own border and title bar windows was last sent to.
-    var overlaySpaces: [UInt32: UInt64] = [:]
+    /// Where each of ring's own border and title bar windows is. See `placeOverlays`.
+    var overlayPlaces: [UInt32: OverlayPlace] = [:]
+    /// The look that follows a border being put up or moved, and how many of them came one after the other
+    /// without every border being found in place.
+    var overlayCheck: ScheduledWork?
+    var overlayChecks = 0
     /// The stacking order each workspace's borders and title bars were last put in, by workspace.
     var drawnStacking: [ConID: [UInt32]] = [:]
     var ledger = FrameLedger()
@@ -258,6 +262,7 @@ final class WindowManager {
         startupDeadline?.cancel()
         tabDeadline?.cancel()
         verification?.cancel()
+        overlayCheck?.cancel()
         heartbeat?.cancel()
         stageCheck?.cancel()
         tidying?.cancel()

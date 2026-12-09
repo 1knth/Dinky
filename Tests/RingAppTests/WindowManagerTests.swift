@@ -1148,6 +1148,99 @@ private let plain = "default_border none\ndefault_floating_border none\n"
     h.expectSound()
 }
 
+// MARK: Borders and Spaces
+
+private func border(_ window: UInt32) -> UInt32 { window + FakeOverlays.borderOffset }
+private let bordered = "default_border pixel 2\n"
+
+/// AppKit puts a window on the current Space a moment after it comes on screen, whatever was asked meanwhile.
+@Test func aBorderThatComesUpEndsOnItsWindowsSpace() {
+    let h = Harness(config: bordered)
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    h.wait(0.5)
+    #expect(h.desktop.panels[border(a)] == h.wm.wantedSpaces[a])
+    #expect(h.strayBorders.isEmpty)
+    h.expectSound()
+}
+
+/// What was reported: a border around nothing on a workspace that has no window. The border of a window
+/// that was left a moment after it came on screen stayed on the Dock's Space, under every workspace.
+@Test func noBorderIsLeftBehindOnAnEmptyWorkspace() {
+    let h = Harness(config: bordered)
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    h.show("2")
+    let b = h.desktop.open(app, "b")
+    h.settle()
+    // On to an empty workspace before b's border has been anywhere for long.
+    h.show("3")
+    h.wait(0.5)
+    #expect(h.desktop.onScreen().isEmpty)
+    let inSight: Set<UInt64> = [h.home(), h.stage("3")].reduce(into: []) { if let space = $1 { $0.insert(space) } }
+    #expect(h.desktop.panels.filter { inSight.contains($0.value) }.isEmpty)
+    #expect(h.desktop.panels[border(a)] == h.stage("1") && h.desktop.panels[border(b)] == h.stage("2"))
+    #expect(h.strayBorders.isEmpty)
+    h.expectSound()
+}
+
+@Test func aBorderWhoseMoveWasDroppedIsMovedAgain() {
+    let h = Harness(config: bordered)
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    // Focused for a while, so it is on the Dock's Space with its border; leaving moves both back.
+    h.wait(12)
+    #expect(h.desktop.panels[border(a)] == h.wm.wantedSpaces[a])
+    h.desktop.droppedPanelMoves = 1
+    h.desktop.clearLog()
+    h.show("2")
+    h.wait(0.2)
+    #expect(h.desktop.droppedPanelMoves == 0)
+    #expect(h.desktop.panels[border(a)] == h.stage("1"))
+    #expect(h.desktop.log.filter { $0.hasPrefix("move \(border(a)) ") }.count == 2)
+    #expect(h.strayBorders.isEmpty)
+}
+
+/// Whatever put it there: the heartbeat finds a border that is not with its window.
+@Test func aBorderFoundOnAnotherSpaceIsPutBack() {
+    let h = Harness(config: bordered)
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    h.show("2")
+    // Long enough for everything a workspace switch sets going to be over.
+    h.wait(12)
+    #expect(h.desktop.panels[border(a)] == h.stage("1"))
+    h.desktop.clearLog()
+    h.desktop.strand(panel: border(a), on: h.home()!)
+    h.wait(6)
+    #expect(h.desktop.log.filter { $0.hasPrefix("move") } == ["move \(border(a)) > \(h.stage("1")!)"])
+    #expect(h.desktop.panels[border(a)] == h.stage("1"))
+    #expect(h.strayBorders.isEmpty)
+}
+
+@Test func aBorderThatCannotBeMovedIsNotAskedAboutWithoutEnd() {
+    let h = Harness(config: bordered)
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    h.wait(0.5)
+    h.desktop.droppedPanelMoves = 10_000
+    h.desktop.clearLog()
+    h.show("2")
+    h.wait(4)
+    let asked = h.desktop.log.filter { $0.hasPrefix("move \(border(a)) ") }.count
+    // A few times at once, then with the heartbeat; never twenty times a second.
+    #expect(asked >= 2 && asked <= 12, "asked \(asked) times")
+    // And once it can be moved again, the next look moves it.
+    h.desktop.droppedPanelMoves = 0
+    h.wait(6)
+    #expect(h.desktop.panels[border(a)] == h.stage("1"))
+}
+
 // MARK: Leaving
 
 @Test func leavingIsOverWhenParkedWindowsAreBackAtTheirFrames() {

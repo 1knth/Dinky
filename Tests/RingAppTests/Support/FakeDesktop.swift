@@ -188,6 +188,34 @@ final class FakeDesktop {
     }
 
     func space(of id: UInt32) -> UInt64 { windows[id]?.space ?? 0 }
+
+    // MARK: ring's own windows
+
+    /// The pid the window manager under test was told is its own.
+    static let ringPID: Int32 = 4
+    /// The Space each of ring's border windows that is up is on.
+    private(set) var panels: [UInt32: UInt64] = [:]
+    /// How long after a border window comes up AppKit puts it on the current Space, wherever it was sent
+    /// meanwhile (2 to 11 ms on macOS 15.7.7).
+    var panelSettle: TimeInterval = 0.01
+    /// The moves of border windows that WindowServer drops, by how many are still to be dropped.
+    var droppedPanelMoves = 0
+
+    /// A border window comes on screen around a frame: on its display's current Space, now and again a moment
+    /// later.
+    func panelUp(_ id: UInt32, around frame: CGRect) {
+        let display = displays.firstIndex { $0.frame.intersects(frame) } ?? 0
+        panels[id] = displays[display].shown
+        scheduler.after(panelSettle) { [weak self] in
+            guard let self, self.panels[id] != nil else { return }
+            self.panels[id] = self.displays[display].shown
+        }
+    }
+
+    func panelDown(_ id: UInt32) { panels[id] = nil }
+
+    /// Puts a border window on a Space behind ring's back.
+    func strand(panel id: UInt32, on space: UInt64) { panels[id] = space }
     func frame(of id: UInt32) -> CGRect { windows[id]?.frame ?? .null }
 
     /// The window that gets the keyboard: the front app's key window.
@@ -419,6 +447,7 @@ final class FakeDesktop {
         if displays[display].dock == space { displays[display].dock = displays[display].spaces.first { !made.contains($0.id) }?.id }
         if displays[display].shown == space { dockGoes(to: displays[display].spaces[0].id, display: display) }
         for id in windows.keys where windows[id]?.space == space { windows[id]?.space = displays[display].shown }
+        for id in panels.keys where panels[id] == space { panels[id] = displays[display].shown }
         emit(.spacesChanged)
         emit(.windowsChanged)
     }
@@ -478,6 +507,13 @@ final class FakeDesktop {
         let land = { [weak self] in
             guard let self else { return }
             for id in ids where self.windows[id] != nil { self.windows[id]?.space = space }
+            for id in ids where self.panels[id] != nil {
+                if self.droppedPanelMoves > 0 {
+                    self.droppedPanelMoves -= 1
+                } else {
+                    self.panels[id] = space
+                }
+            }
             self.emit(.windowsChanged)
         }
         if moveLatency > 0 {
@@ -570,6 +606,7 @@ final class FakeDesktop {
         made.remove(space)
         displays[display].spaces.removeAll { $0.id == space }
         for id in windows.keys where windows[id]?.space == space { windows[id]?.space = displays[display].shown }
+        for id in panels.keys where panels[id] == space { panels[id] = displays[display].shown }
         emit(.spacesChanged)
         return true
     }
@@ -653,6 +690,7 @@ final class FakeWindowServer: WindowServer {
         guard !desktop.windowsUnreadable else { return nil }
         var all: [UInt32: ServerFacts] = [:]
         for (id, window) in desktop.windows where window.space != 0 || known.contains(id) { all[id] = desktop.facts(id) }
+        for (id, space) in desktop.panels { all[id] = ServerFacts(pid: FakeDesktop.ringPID, spaceID: space, frame: .zero) }
         return all
     }
 
@@ -757,6 +795,8 @@ final class FakeOverlays: Overlays {
     private(set) var isHidden = false
     private(set) var followed: [UInt32: CGRect] = [:]
     var pinsToSpaces = false
+    /// Where the border windows are windows like any other.
+    weak var desktop: FakeDesktop?
     /// A border's own window has the number of the window it surrounds plus this.
     static let borderOffset: UInt32 = 10_000
     var windows: [OverlayWindow] {
@@ -778,8 +818,12 @@ final class FakeOverlays: Overlays {
         if restack { restacks += 1 }
         self.borders = borders
         self.titleBars = titleBars
+        for gone in up.subtracting(borders.map(\.window)) { desktop?.panelDown(gone + Self.borderOffset) }
         up.formIntersection(borders.map(\.window))
-        for border in borders where border.isOnScreen && up.insert(border.window).inserted { fresh.append(border.window) }
+        for border in borders where border.isOnScreen && up.insert(border.window).inserted {
+            fresh.append(border.window)
+            desktop?.panelUp(border.window + Self.borderOffset, around: border.frame)
+        }
     }
 
     func follow(_ window: UInt32, to frame: CGRect) { followed[window] = frame }

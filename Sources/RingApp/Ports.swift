@@ -204,6 +204,15 @@ struct OverlayWindow: Equatable {
     var target: UInt32
 }
 
+/// Where one of ring's own windows is, as far as ring knows.
+struct OverlayPlace: Equatable {
+    /// The Space it is on: what WindowServer last said, or what ring asked for since. Nil when it has not
+    /// been read since it came on screen.
+    var space: UInt64?
+    /// Set while that is not what WindowServer said: the time from which its answer counts.
+    var readAfter: TimeInterval?
+}
+
 protocol Overlays: AnyObject {
     var onTitleBar: ((TitleBarEvent) -> Void)? { get set }
     /// Whether every border and title bar is a window on one Space, which the window manager keeps on the

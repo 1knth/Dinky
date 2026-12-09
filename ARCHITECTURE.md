@@ -260,9 +260,16 @@ bars of tabbed and stacked containers are ring's own click-through panels placed
 (`RingOverlay`). Each panel is kept on the Space of the window it decorates and stays up while that window's
 workspace is hidden, drawn as it will look when the workspace is shown, so it comes and goes with the slide
 and a workspace switch draws nothing. A panel is put next to its window in the stacking order again only when
-the order of its workspace's windows changed. Title bars take clicks and scrolling, as in i3. `tab_bars no` leaves out the titles of
-tabbed and stacked containers, for a bar that shows them instead; their windows then get a border on all
-four sides.
+the order of its workspace's windows changed. Title bars take clicks and scrolling, as in i3. `tab_bars no`
+leaves out the titles of tabbed and stacked containers, for a bar that shows them instead; their windows then
+get a border on all four sides.
+
+Which Space a panel is on is read, not assumed (`WindowManager.placeOverlays`). AppKit puts a window on the
+display's current Space a moment after it is ordered in (2 to 11 ms later on macOS 15.7.7), wherever it was
+sent in between, and a Space that is removed leaves its windows on the current one. A panel left on the
+Dock's Space shows on every workspace that has no window to cover it: a border around nothing. So every sync
+reads where the panels are along with the windows, a panel that is not with its window is moved, and a panel
+that just came on screen or was just moved is read again 50 ms later.
 
 ## IPC
 
